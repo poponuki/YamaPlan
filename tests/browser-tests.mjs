@@ -1,0 +1,351 @@
+import * as core from "../core.mjs";
+
+const summary = document.getElementById("summary");
+const results = document.getElementById("results");
+let passed = 0;
+let failed = 0;
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function equal(actual, expected, message) {
+  assert(actual === expected, `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+}
+
+async function test(name, callback) {
+  const item = document.createElement("li");
+  try {
+    await callback();
+    passed += 1;
+    item.className = "pass";
+    item.textContent = `PASS ${name}`;
+  } catch (error) {
+    failed += 1;
+    item.className = "fail";
+    item.textContent = `FAIL ${name}: ${error.message}`;
+  }
+  results.append(item);
+  summary.textContent = `${passed} passed, ${failed} failed`;
+}
+
+function memoryStorage() {
+  const values = new Map();
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+    values,
+  };
+}
+
+async function waitFor(condition, label, timeout = 5000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+async function runCoreTests() {
+  await test("settings defaults and localStorage persistence", () => {
+    const storage = memoryStorage();
+    equal(core.readSettings(storage).people, "3", "default people");
+    core.writeSettings(storage, { ...core.DEFAULT_SETTINGS, people: 4, apiKey: "test-secret" });
+    equal(core.readSettings(storage).apiKey, "test-secret", "stored API key");
+    equal(core.readSettings(storage).people, "4", "stored participant count");
+  });
+
+  await test("history whitelist excludes API keys and limit is 30", () => {
+    const storage = memoryStorage();
+    const entry = core.createHistoryEntry({
+      id: "history-one",
+      createdAt: new Date().toISOString(),
+      inputs: { station: "新宿駅", mountain: "大菩薩嶺", date: "2027-01-15", people: 3, fuelEfficiency: 15, fuelPrice: 175, model: "gemini-2.5-flash", apiKey: "test-secret" },
+      articles: { yamap: "A", line: "B", yamarii: "C" },
+      routeUrl: "https://www.google.com/maps/dir/",
+      parkingUrl: "https://www.google.com/maps/search/",
+      apiKey: "test-secret",
+    });
+    assert(!JSON.stringify(entry).includes("test-secret"), "history entry contains a secret");
+    equal("apiKey" in entry.inputs, false, "history input key exclusion");
+    core.writeHistory(storage, [...Array.from({ length: 35 }, (_, i) => ({ id: String(i), apiKey: "test-secret" }))]);
+    const saved = core.readHistory(storage);
+    equal(saved.length, core.HISTORY_LIMIT, "history count limit");
+    assert(!JSON.stringify(saved).includes("test-secret"), "serialized history contains a secret");
+  });
+
+  await test("required input validation and Gemini settings validation", () => {
+    const form = document.createElement("form");
+    for (const id of ["station", "mountain", "hike-date"]) {
+      const input = document.createElement("input");
+      input.required = true;
+      input.id = id;
+      form.append(input);
+    }
+    assert(!form.checkValidity(), "empty required fields were accepted");
+    for (const input of form.elements) input.value = "valid";
+    assert(form.checkValidity(), "filled required fields were rejected");
+
+    const valid = { apiKey: "test-key", model: "gemini-2.5-flash", people: "3", fuelEfficiency: "15", fuelPrice: "175" };
+    equal(core.validateSettings(valid), null, "valid settings");
+    equal(core.validateSettings({ ...valid, apiKey: "" }).field, "apiKey", "missing API key");
+    equal(core.validateSettings({ ...valid, model: "gemini/unsafe" }).field, "model", "invalid model");
+    assert(core.validateSettings({ ...valid, people: "0" }), "zero participant count was accepted");
+    assert(core.validateSettings({ ...valid, fuelEfficiency: "NaN" }), "invalid fuel efficiency was accepted");
+    assert(core.validateSettings({ ...valid, fuelPrice: "0" }), "invalid fuel price was accepted");
+  });
+
+  await test("Google Maps URL construction and unsafe URL rejection", () => {
+    const urls = core.buildMapUrls("新宿駅", "大菩薩嶺");
+    const route = new URL(urls.routeUrl);
+    equal(route.searchParams.get("origin"), "新宿駅", "route origin");
+    equal(route.searchParams.get("destination"), "大菩薩嶺 登山口 駐車場", "route destination");
+    equal(new URL(urls.parkingUrl).searchParams.get("query"), "大菩薩嶺 登山口 駐車場", "parking query");
+    const fallback = "https://www.google.com/maps/dir/";
+    equal(core.safeMapUrl("javascript:alert(1)", fallback), fallback, "javascript URL rejection");
+    equal(core.safeMapUrl("https://attacker.example/maps/search/", fallback), fallback, "foreign host rejection");
+  });
+
+  await test("generated article note, key redaction, and JSON response validation", () => {
+    equal(core.appendVerificationNote("計画文").endsWith(core.VERIFICATION_NOTE), true, "required article suffix");
+    equal(core.redactSecret("計画文 test-secret", "test-secret"), "計画文 [APIキー保護]", "secret redaction");
+    const parsed = core.parseArticles('{"yamap":"A","line":"B","yamarii":"C"}');
+    equal(parsed.yamarii, "C", "platform JSON parsing");
+    let rejected = false;
+    try { core.parseArticles('{"yamap":"A","line":"B"}'); } catch { rejected = true; }
+    assert(rejected, "incomplete response was accepted");
+  });
+
+  await test("copy handler helper forwards editable text and rejects unavailable clipboard", async () => {
+    let copied = "";
+    await core.copyText("edited plan", { writeText: async (value) => { copied = value; } });
+    equal(copied, "edited plan", "copied text");
+    let rejected = false;
+    try { await core.copyText("plan", {}); } catch { rejected = true; }
+    assert(rejected, "missing clipboard was accepted");
+  });
+}
+
+async function runStaticSecurityTests() {
+  const appUrl = new URL("../index.html", location.href);
+  const [htmlResponse, appResponse, coreResponse, swResponse, readmeResponse, manifestResponse] = await Promise.all([
+    fetch(appUrl),
+    fetch(new URL("../app.mjs", location.href)),
+    fetch(new URL("../core.mjs", location.href)),
+    fetch(new URL("../sw.js", location.href)),
+    fetch(new URL("../README.md", location.href)),
+    fetch(new URL("../manifest.json", location.href)),
+  ]);
+  const [html, appSource, coreSource, swSource, readme, manifestText] = await Promise.all([
+    htmlResponse.text(), appResponse.text(), coreResponse.text(), swResponse.text(), readmeResponse.text(), manifestResponse.text(),
+  ]);
+
+  await test("no unsafe HTML injection sinks or console logging", () => {
+    const combined = `${appSource}\n${coreSource}`;
+    assert(!/\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/.test(combined), "unsafe HTML sink found");
+    assert(!/\beval\s*\(|\bdocument\.write\s*\(/.test(combined), "dynamic code/HTML execution found");
+    assert(!/\bconsole\.(?:log|debug)\s*\(/.test(combined), "console logging found");
+    assert(appSource.includes("textContent") && appSource.includes(".value"), "safe DOM text/value rendering not found");
+  });
+
+  await test("no external scripts, CDNs, or remote runtime assets", () => {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const localRefs = [
+      ...doc.querySelectorAll("script[src], link[rel='stylesheet'], link[rel='manifest'], link[rel='icon'], link[rel='apple-touch-icon'], img[src]"),
+    ];
+    assert(localRefs.length > 0, "no local script/assets discovered");
+    assert(!doc.querySelector("script:not([src])"), "inline script found");
+    for (const id of ["station", "mountain", "hike-date"]) {
+      assert(doc.querySelector(`#${id}[required]`), `required input ${id} is missing`);
+    }
+    for (const element of localRefs) {
+      const attr = element.tagName === "LINK" ? "href" : "src";
+      const url = new URL(element.getAttribute(attr), appUrl);
+      equal(url.origin, location.origin, `remote asset ${url.href}`);
+    }
+    assert(!/https?:\/\/(?:cdnjs|unpkg|jsdelivr|ajax\.googleapis)\./i.test(html), "CDN reference found");
+    assert(!/from\s+["']https?:\/\//.test(`${appSource}\n${coreSource}`), "remote module import found");
+    assert(html.includes("Content-Security-Policy"), "content security policy is missing");
+  });
+
+  await test("PWA assets and privacy/operations guidance are present", () => {
+    const manifest = JSON.parse(manifestText);
+    equal(manifest.display, "standalone", "PWA display mode");
+    assert(manifest.icons.some((icon) => icon.src.endsWith(".png")), "iOS PNG icon missing from manifest");
+    assert(swSource.includes("CACHE_NAME") && swSource.includes("event.respondWith"), "offline service worker missing");
+    assert(readme.includes("Cloudflare Access") && readme.includes("HTTPリファラー制限"), "deployment/security guidance missing");
+    assert(readme.includes("JSONバックアップ") && readme.includes("サイトデータ消去"), "local data-loss guidance missing");
+  });
+}
+
+async function runApplicationTests() {
+  const oldSettings = localStorage.getItem(core.SETTINGS_KEY);
+  const oldHistory = localStorage.getItem(core.HISTORY_KEY);
+  let frame;
+  try {
+    const hostileEntry = {
+      id: "hostile-test",
+      createdAt: new Date().toISOString(),
+      inputs: { station: "<script>alert(1)</script>", mountain: "<img src=x onerror=alert(1)>", date: "2027-01-15", people: "3", fuelEfficiency: "15", fuelPrice: "175", model: "gemini-2.5-flash" },
+      articles: { yamap: "<svg onload=alert(1)>", line: "LINE", yamarii: "EVENT" },
+      routeUrl: "javascript:alert(1)",
+      parkingUrl: "https://attacker.example/maps/search/",
+    };
+    localStorage.setItem(core.HISTORY_KEY, JSON.stringify([hostileEntry]));
+    localStorage.removeItem(core.SETTINGS_KEY);
+    frame = document.createElement("iframe");
+    frame.id = "test-app";
+    frame.src = `${appUrlForTest()}?security-test=${Date.now()}`;
+    document.body.append(frame);
+    await new Promise((resolve, reject) => {
+      frame.addEventListener("load", resolve, { once: true });
+      frame.addEventListener("error", reject, { once: true });
+    });
+    const win = frame.contentWindow;
+    const doc = frame.contentDocument;
+
+    await test("hostile history renders as text and restored links stay trusted", () => {
+      assert(!doc.querySelector("#history-list img, #history-list script"), "history created executable markup");
+      equal(doc.querySelector(".history-title").textContent, hostileEntry.inputs.mountain, "history title text");
+      doc.querySelector(".history-load").click();
+      equal(doc.getElementById("yamap-text").value, `${hostileEntry.articles.yamap}\n\n${core.VERIFICATION_NOTE}`, "restored article text");
+      assert(doc.getElementById("route-link").href.startsWith("https://www.google.com/maps/"), "unsafe route link was restored");
+      assert(doc.getElementById("parking-link").href.startsWith("https://www.google.com/maps/"), "unsafe parking link was restored");
+      equal(win.localStorage.getItem(core.HISTORY_KEY).includes("apiKey"), false, "history unexpectedly gained API key field");
+    });
+
+    win.localStorage.removeItem(core.HISTORY_KEY);
+    win.localStorage.removeItem(core.SETTINGS_KEY);
+    let fetchCalls = 0;
+    win.fetch = async () => { fetchCalls += 1; throw new Error("unexpected network call"); };
+    for (const [id, value] of [["station", "新宿駅"], ["mountain", "大菩薩嶺"], ["hike-date", "2027-01-15"]]) {
+      const input = doc.getElementById(id);
+      input.value = value;
+      input.dispatchEvent(new win.Event("change", { bubbles: true }));
+    }
+
+    await test("missing API key is explicit and sends no request", async () => {
+      doc.getElementById("generate-button").click();
+      equal(doc.getElementById("app-status").textContent.includes("APIキーが未設定"), true, "missing-key message");
+      equal(fetchCalls, 0, "request sent without API key");
+    });
+
+    await test("model validation rejects unsafe endpoint path characters", async () => {
+      doc.getElementById("api-key").value = "test-secret";
+      doc.getElementById("model").value = "gemini/unsafe";
+      doc.getElementById("generate-button").click();
+      assert(doc.getElementById("app-status").textContent.includes("モデル名"), "invalid model message missing");
+      equal(fetchCalls, 0, "request sent with invalid model");
+    });
+
+    await test("generation redacts keys, adds suffix, stores safe history, and copies edited text", async () => {
+      const requests = [];
+      win.fetch = async (url, init) => {
+        fetchCalls += 1;
+        requests.push({ url: String(url), headers: init.headers, body: init.body });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: JSON.stringify({
+              yamap: "YAMAP test-secret",
+              line: "LINE plan",
+              yamarii: "YAMARII plan",
+            }) }] } }],
+          }),
+        };
+      };
+      doc.getElementById("model").value = "gemini-2.5-flash";
+      doc.getElementById("api-key").value = "test-secret";
+      doc.getElementById("generate-button").click();
+      await waitFor(() => doc.getElementById("app-status").textContent.includes("履歴に保存"), "successful generation");
+      equal(fetchCalls, 1, "Gemini request count");
+      equal(new URL(requests[0].url).searchParams.has("key"), false, "API key URL parameter");
+      equal(requests[0].headers["x-goog-api-key"], "test-secret", "API key request header");
+      assert(!requests[0].url.includes("test-secret"), "API key leaked into request URL");
+      assert(!requests[0].body.includes("test-secret"), "API key leaked into request body/prompt");
+      for (const field of ["yamap-text", "line-text", "yamarii-text"]) {
+        const text = doc.getElementById(field).value;
+        assert(text.endsWith(core.VERIFICATION_NOTE), `${field} is missing the required suffix`);
+        assert(!text.includes("test-secret"), `${field} contains the API key`);
+      }
+      const saved = win.localStorage.getItem(core.HISTORY_KEY);
+      assert(saved && !saved.includes("test-secret") && !saved.includes('"apiKey"'), "history contains API key data");
+      equal(JSON.parse(win.localStorage.getItem(core.SETTINGS_KEY)).apiKey, "test-secret", "API key local setting persistence");
+      equal(doc.getElementById("history-count").textContent, "1", "history list count");
+      equal(new URL(doc.getElementById("route-link").href).hostname, "www.google.com", "route link host");
+
+      let copied = "";
+      Object.defineProperty(win.navigator, "clipboard", { configurable: true, value: { writeText: async (text) => { copied = text; } } });
+      doc.getElementById("yamap-text").value = "edited by user";
+      doc.querySelector("[data-copy-target='yamap-text']").click();
+      await waitFor(() => copied === "edited by user", "clipboard write");
+      equal(copied, "edited by user", "edited text copied");
+    });
+
+    await test("API errors are clear and never echo the secret", async () => {
+      win.fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: { message: "test-secret" } }) });
+      doc.getElementById("generate-button").click();
+      await waitFor(() => doc.getElementById("app-status").textContent.includes("403"), "API error message");
+      const message = doc.getElementById("app-status").textContent;
+      assert(!message.includes("test-secret"), "API error echoed API key");
+      assert(message.includes("アクセスが拒否"), "API error was unclear");
+      equal(JSON.parse(win.localStorage.getItem(core.HISTORY_KEY)).length, 1, "failed generation changed history");
+    });
+
+    await test("individual history deletion removes the stored plan", () => {
+      win.confirm = () => true;
+      doc.querySelector(".history-delete").click();
+      equal(win.localStorage.getItem(core.HISTORY_KEY), "[]", "history after delete");
+      equal(doc.getElementById("history-count").textContent, "0", "history count after delete");
+    });
+
+    await test("clear all history removes the history key without clearing settings", async () => {
+      win.fetch = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ yamap: "A", line: "B", yamarii: "C" }) }] } }] }),
+      });
+      doc.getElementById("generate-button").click();
+      await waitFor(() => doc.getElementById("app-status").textContent.includes("履歴に保存"), "second saved generation");
+      doc.getElementById("clear-history").click();
+      equal(win.localStorage.getItem(core.HISTORY_KEY), null, "all-history deletion");
+      equal(JSON.parse(win.localStorage.getItem(core.SETTINGS_KEY)).apiKey, "test-secret", "settings preserved after deleting history");
+    });
+
+    await test("PWA service worker registers on a secure local origin", async () => {
+      assert("serviceWorker" in win.navigator, "Service Worker API unavailable");
+      await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
+      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v1"), "offline app shell cache");
+      const cache = await caches.open("yamaplan-static-v1");
+      for (const asset of ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"]) {
+        assert(await cache.match(new URL(asset, win.location.href)), `offline asset missing: ${asset}`);
+      }
+    });
+  } finally {
+    if (frame) {
+      const win = frame.contentWindow;
+      if (win && "serviceWorker" in win.navigator) {
+        await Promise.all((await win.navigator.serviceWorker.getRegistrations()).map((registration) => registration.unregister()));
+      }
+      frame.remove();
+    }
+    await Promise.all((await caches.keys()).filter((name) => name.startsWith("yamaplan-static-")).map((name) => caches.delete(name)));
+    if (oldSettings === null) localStorage.removeItem(core.SETTINGS_KEY);
+    else localStorage.setItem(core.SETTINGS_KEY, oldSettings);
+    if (oldHistory === null) localStorage.removeItem(core.HISTORY_KEY);
+    else localStorage.setItem(core.HISTORY_KEY, oldHistory);
+  }
+}
+
+function appUrlForTest() {
+  return new URL("../index.html", location.href).href;
+}
+
+await runCoreTests();
+await runStaticSecurityTests();
+await runApplicationTests();
+summary.textContent = `${passed} passed, ${failed} failed`;
+summary.dataset.result = failed === 0 ? "pass" : "fail";

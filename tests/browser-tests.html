@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>YamaPlan browser tests</title>
+    <style>
+      body { max-width: 860px; margin: 32px auto; padding: 0 20px; color: #20342b; font: 15px/1.6 system-ui, sans-serif; }
+      h1 { font-size: 24px; }
+      #summary { padding: 12px; border-radius: 8px; background: #edf5ef; }
+      ol { padding-left: 24px; }
+      li { margin: 6px 0; }
+      .pass { color: #245c49; }
+      .fail { color: #a33a32; }
+      #test-app { position: absolute; width: 1px; height: 1px; left: -10000px; border: 0; }
+    </style>
+  </head>
+  <body>
+    <h1>YamaPlan automated browser tests</h1>
+    <p id="summary" role="status">Tests are running…</p>
+    <ol id="results"></ol>
+    <script type="module" src="./browser-tests.mjs"></script>
+  </body>
+</html>

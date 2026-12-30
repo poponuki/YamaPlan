@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#153d32">
+    <meta name="description" content="山仲間との車移動を前提に登山募集・共有文を作る個人向けプランナー">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://generativelanguage.googleapis.com; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <link rel="manifest" href="./manifest.json">
+    <link rel="icon" href="./icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+    <link rel="stylesheet" href="./styles.css">
+    <title>YamaPlan | 山プラン</title>
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="./" aria-label="YamaPlan ホーム">
+        <img src="./icon.svg" alt="" width="42" height="42">
+        <span><strong>YamaPlan</strong><small>山プラン</small></span>
+      </a>
+      <span class="private-badge"><span aria-hidden="true">●</span> 個人用</span>
+    </header>
+
+    <main>
+      <section class="intro">
+        <p class="eyebrow">MOUNTAIN TRIP PLANNER</p>
+        <h1>山の計画を、<br class="mobile-break">みんなに伝わる形に。</h1>
+        <p>集合から登山口までの車移動を含む、募集・共有用の計画文を作成します。</p>
+        <p class="privacy-notice"><strong>プライバシー:</strong> 氏名・電話番号・住所などの個人情報は入力しないでください。</p>
+      </section>
+
+      <div id="app-status" class="status" role="status" aria-live="polite"></div>
+
+      <div class="workspace">
+        <section class="card form-card" aria-labelledby="plan-heading">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">NEW PLAN</p>
+              <h2 id="plan-heading">登山計画をつくる</h2>
+            </div>
+            <span class="required-note"><span aria-hidden="true">*</span> 必須</span>
+          </div>
+
+          <form id="plan-form">
+            <div class="field-grid">
+              <label class="field">
+                <span>集合駅 <span class="required-mark" aria-hidden="true">*</span></span>
+                <input id="station" name="station" type="text" required maxlength="100" placeholder="例: 新宿駅">
+              </label>
+              <label class="field">
+                <span>山の名前 <span class="required-mark" aria-hidden="true">*</span></span>
+                <input id="mountain" name="mountain" type="text" required maxlength="100" placeholder="例: 大菩薩嶺">
+              </label>
+              <label class="field">
+                <span>登山日 <span class="required-mark" aria-hidden="true">*</span></span>
+                <input id="hike-date" name="date" type="date" required>
+              </label>
+            </div>
+
+            <details class="settings">
+              <summary>
+                <span>車・Geminiの設定</span>
+                <span class="summary-hint">人数・燃費・APIキーなど</span>
+              </summary>
+              <div class="settings-content">
+                <div class="field-grid settings-grid">
+                  <label class="field">
+                    <span>割り勘人数</span>
+                    <input id="people" name="people" type="number" min="1" max="99" step="1" inputmode="numeric">
+                  </label>
+                  <label class="field">
+                    <span>車の燃費 <small>km/L</small></span>
+                    <input id="fuel-efficiency" name="fuelEfficiency" type="number" min="1" max="100" step="0.1" inputmode="decimal">
+                  </label>
+                  <label class="field">
+                    <span>ガソリン単価 <small>円/L</small></span>
+                    <input id="fuel-price" name="fuelPrice" type="number" min="1" max="1000" step="1" inputmode="numeric">
+                  </label>
+                  <label class="field">
+                    <span>Geminiモデル名</span>
+                    <input id="model" name="model" type="text" maxlength="100" autocomplete="off" spellcheck="false">
+                  </label>
+                  <label class="field field-wide">
+                    <span>Gemini APIキー</span>
+                    <input id="api-key" name="apiKey" type="password" maxlength="300" autocomplete="new-password" spellcheck="false" placeholder="Google AI Studioで取得したキー">
+                    <small class="field-help">この端末のブラウザーに保存します。履歴や記事には含めません。</small>
+                  </label>
+                </div>
+                <aside class="security-note">
+                  <strong>キーの取り扱い</strong>
+                  <p>ブラウザーからGeminiへ直接接続するため、端末利用者や開発者ツールからキーを確認できます。Google Cloudで Generative Language API のみを許可し、独自ドメインのHTTPリファラー制限を設定してください。無料枠の条件を確認し、請求先を紐づけないプロジェクトの利用を検討してください。</p>
+                </aside>
+              </div>
+            </details>
+
+            <button id="generate-button" class="button button-primary button-full" type="submit">
+              <span aria-hidden="true">✦</span> 計画文をまとめて生成
+            </button>
+            <p class="form-footnote">距離・時間・料金・山岳安全情報はAIによる推定です。実際のルートや料金を確定するものではありません。</p>
+          </form>
+        </section>
+
+        <section class="card history-card" aria-labelledby="history-heading">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">RECENT PLANS</p>
+              <h2 id="history-heading">作成履歴 <span id="history-count" class="count-badge">0</span></h2>
+            </div>
+            <button id="clear-history" class="button button-quiet button-small" type="button" disabled>すべて削除</button>
+          </div>
+          <p id="history-note" class="history-note">この端末に最大30件を保存します。Safariのサイトデータ消去で設定・履歴が消えることがあります。</p>
+          <p id="history-status" class="history-status" role="status" aria-live="polite"></p>
+          <ul id="history-list" class="history-list"></ul>
+          <p id="history-empty" class="empty-state">まだ履歴はありません。計画を生成するとここに保存されます。</p>
+        </section>
+      </div>
+
+      <section id="results" class="card results-card" aria-labelledby="results-heading" hidden>
+        <div class="section-heading results-heading">
+          <div>
+            <p class="eyebrow">YOUR PLAN</p>
+            <h2 id="results-heading">生成した計画</h2>
+          </div>
+          <span class="editable-label">テキストは編集できます</span>
+        </div>
+
+        <div class="map-links">
+          <a id="route-link" class="map-link" href="#" target="_blank" rel="noopener noreferrer">
+            <span class="map-icon" aria-hidden="true">↗</span>
+            <span><strong>Googleマップで経路を確認</strong><small>集合駅から登山口付近まで・要確認</small></span>
+          </a>
+          <a id="parking-link" class="map-link" href="#" target="_blank" rel="noopener noreferrer">
+            <span class="map-icon" aria-hidden="true">⌕</span>
+            <span><strong>登山口・駐車場を検索</strong><small>駐車場の場所・営業状況は要確認</small></span>
+          </a>
+        </div>
+
+        <div class="article-grid">
+          <article class="article-card">
+            <div class="article-heading"><h3>YAMAP向け</h3><button class="button button-copy" type="button" data-copy-target="yamap-text">コピー</button></div>
+            <textarea id="yamap-text" rows="16" spellcheck="false" aria-label="YAMAP向け計画文"></textarea>
+          </article>
+          <article class="article-card">
+            <div class="article-heading"><h3>LINE向け</h3><button class="button button-copy" type="button" data-copy-target="line-text">コピー</button></div>
+            <textarea id="line-text" rows="16" spellcheck="false" aria-label="LINE向け計画文"></textarea>
+          </article>
+          <article class="article-card">
+            <div class="article-heading"><h3>ヤマリン向け</h3><button class="button button-copy" type="button" data-copy-target="yamarii-text">コピー</button></div>
+            <textarea id="yamarii-text" rows="16" spellcheck="false" aria-label="ヤマリン向け計画文"></textarea>
+          </article>
+        </div>
+        <p class="results-warning">交通費・距離・時間・装備・安全情報は推定です。登山道、天候、道路、駐車場、料金を最新情報で確認してください。</p>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>YamaPlan <span aria-hidden="true">·</span> 個人向け登山計画ツール</span>
+      <a href="./README.md" target="_blank" rel="noopener noreferrer">使い方・プライバシー</a>
+    </footer>
+    <script type="module" src="./app.mjs"></script>
+  </body>
+</html>
