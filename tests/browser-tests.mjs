@@ -211,6 +211,10 @@ async function runStaticSecurityTests() {
     equal(manifest.display, "standalone", "PWA display mode");
     assert(manifest.icons.some((icon) => icon.src.endsWith(".png")), "iOS PNG icon missing from manifest");
     assert(swSource.includes("CACHE_NAME") && swSource.includes("event.respondWith"), "offline service worker missing");
+    equal(swSource.match(/const CACHE_NAME = "([^"]+)"/)?.[1], "yamaplan-static-v6", "service worker cache version");
+    const appDocument = new DOMParser().parseFromString(html, "text/html");
+    assert(appDocument.querySelector("#model-candidate"), "independent model candidate selector is missing");
+    assert(!appDocument.querySelector("input[list='model-candidates']"), "filtering model datalist is still present");
     assert(readme.includes("Cloudflare Access") && readme.includes("HTTPリファラー制限"), "deployment/security guidance missing");
     assert(readme.includes("JSONバックアップ") && readme.includes("サイトデータ消去"), "local data-loss guidance missing");
   });
@@ -221,6 +225,11 @@ async function runApplicationTests() {
   const oldHistory = localStorage.getItem(core.HISTORY_KEY);
   let frame;
   try {
+    const staleCache = await caches.open("yamaplan-static-v5");
+    await staleCache.put(
+      new URL("../index.html", location.href).toString(),
+      new Response('<!doctype html><input list="model-candidates">', { headers: { "Content-Type": "text/html" } }),
+    );
     const hostileEntry = {
       id: "hostile-test",
       createdAt: new Date().toISOString(),
@@ -491,8 +500,10 @@ async function runApplicationTests() {
     await test("PWA service worker registers on a secure local origin", async () => {
       assert("serviceWorker" in win.navigator, "Service Worker API unavailable");
       await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
-      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v5"), "offline app shell cache");
-      const cache = await caches.open("yamaplan-static-v5");
+      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v6"), "updated offline app shell cache");
+      await waitFor(async () => !(await caches.keys()).includes("yamaplan-static-v5"), "stale v5 cache cleanup");
+      await waitFor(() => Boolean(win.navigator.serviceWorker.controller), "v6 service worker controls the app");
+      const cache = await caches.open("yamaplan-static-v6");
       const assets = ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
       await waitFor(async () => {
         const cached = await Promise.all(assets.map((asset) => cache.match(new URL(asset, win.location.href))));
@@ -501,6 +512,11 @@ async function runApplicationTests() {
       for (const asset of assets) {
         assert(await cache.match(new URL(asset, win.location.href)), `offline asset missing: ${asset}`);
       }
+      const cachedIndex = await cache.match(new URL("./index.html", win.location.href));
+      const cachedHtml = await cachedIndex.text();
+      assert(cachedHtml.includes('id="model-candidate"'), "v6 cached app shell does not contain the new model selector");
+      assert(!cachedHtml.includes('list="model-candidates"'), "v6 cached app shell contains the old filtering datalist");
+      assert(doc.getElementById("model-candidate"), "controlled app DOM does not contain the new model selector");
     });
   } finally {
     if (frame) {
