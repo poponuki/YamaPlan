@@ -393,7 +393,12 @@ async function runApplicationTests() {
       await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
       await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v2"), "offline app shell cache");
       const cache = await caches.open("yamaplan-static-v2");
-      for (const asset of ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"]) {
+      const assets = ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
+      await waitFor(async () => {
+        const cached = await Promise.all(assets.map((asset) => cache.match(new URL(asset, win.location.href))));
+        return cached.every(Boolean);
+      }, "complete offline app shell");
+      for (const asset of assets) {
         assert(await cache.match(new URL(asset, win.location.href)), `offline asset missing: ${asset}`);
       }
     });
