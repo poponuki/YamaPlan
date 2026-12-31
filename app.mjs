@@ -32,6 +32,7 @@ const clearHistoryButton = $("clear-history");
 const generateButton = $("generate-button");
 const results = $("results");
 const modelRecommendation = $("model-recommendation");
+const modelCandidateSelect = $("model-candidate");
 const articleFields = {
   yamap: $("yamap-text"),
   line: $("line-text"),
@@ -61,7 +62,7 @@ function showStatus(message, kind = "", { preserveSuggestion = false } = {}) {
 function showSuggestedModel(modelId, { loading = false } = {}) {
   pendingSuggestedModelId = modelId;
   modelRecommendation.replaceChildren();
-  const isCurrentCandidate = [...$("model-candidates").options].some((option) => option.value === modelId);
+  const isCurrentCandidate = [...modelCandidateSelect.options].some((option) => option.value === modelId);
   const message = document.createElement("p");
   if (loading) {
     message.textContent = `Gemini APIが案内した後継モデル「${modelId}」を候補一覧で確認しています。`;
@@ -81,12 +82,29 @@ function showSuggestedModel(modelId, { loading = false } = {}) {
     button.addEventListener("click", () => {
       pendingSuggestedModelId = "";
       inputFields.model.value = modelId;
+      modelCandidateSelect.value = modelId;
       persistSettings();
       showStatus(`後継モデル「${modelId}」を選択しました。内容を確認して、もう一度生成してください。`);
     });
     modelRecommendation.append(button);
   }
   modelRecommendation.hidden = false;
+}
+
+function resetModelCandidateSelect(label = "候補を取得してください") {
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = label;
+  modelCandidateSelect.replaceChildren(placeholder);
+  modelCandidateSelect.disabled = true;
+}
+
+function syncCandidateToModelInput() {
+  const modelId = normalizeModelName(inputFields.model.value);
+  modelCandidateSelect.value = [...modelCandidateSelect.options]
+    .some((option) => option.value === modelId)
+    ? modelId
+    : "";
 }
 
 function showHistoryError(message = "") {
@@ -286,33 +304,35 @@ async function loadModels() {
 
   button.disabled = true;
   button.textContent = "取得中…";
-  $("model-candidates").replaceChildren();
+  resetModelCandidateSelect("候補を取得中…");
   const suggestion = pendingSuggestedModelId;
   if (suggestion) showSuggestedModel(suggestion, { loading: true });
   try {
     const models = await fetchAvailableModels(apiKey);
-    const candidates = $("model-candidates");
-    candidates.replaceChildren();
+    resetModelCandidateSelect("候補からモデルを選択してください");
     for (const model of models) {
       if (unavailableModelIds.has(model.id)) continue;
       const option = document.createElement("option");
       option.value = model.id;
-      option.label = model.displayName;
-      candidates.append(option);
+      option.textContent = `${model.displayName} (${model.id})`;
+      modelCandidateSelect.append(option);
     }
+    modelCandidateSelect.disabled = modelCandidateSelect.options.length === 1;
 
-    if (candidates.options.length === 0) {
+    if (modelCandidateSelect.disabled) {
       showStatus("このAPIキーで選択できるgenerateContent対応モデルが見つかりません。APIキーとGenerative Language APIの有効化を確認してください。", "error", { preserveSuggestion: true });
       if (suggestion) showSuggestedModel(suggestion);
       return;
     }
     const currentModel = normalizeModelName(inputFields.model.value);
-    if (currentModel && ![...candidates.options].some((option) => option.value === currentModel)) {
+    const currentModelIsCandidate = [...modelCandidateSelect.options].some((option) => option.value === currentModel);
+    modelCandidateSelect.value = currentModelIsCandidate ? currentModel : "";
+    if (currentModel && !currentModelIsCandidate) {
       showStatus(`このAPIキーの利用可能一覧に「${currentModel}」はありません。候補から選び直してください。`, "warning", { preserveSuggestion: true });
       if (suggestion) showSuggestedModel(suggestion);
       return;
     }
-    showStatus(`このAPIキーでgenerateContentに対応するモデルを${candidates.options.length}件取得しました。候補からモデルIDを選択してください。`, "", { preserveSuggestion: true });
+    showStatus(`このAPIキーでgenerateContentに対応するモデルを${modelCandidateSelect.options.length - 1}件取得しました。候補からモデルIDを選択してください。`, "", { preserveSuggestion: true });
     if (suggestion) showSuggestedModel(suggestion);
   } catch (error) {
     showStatus(error.message || "利用可能なモデルを取得できませんでした。APIキーとネットワークを確認してください。", "error", { preserveSuggestion: true });
@@ -384,8 +404,11 @@ async function onSubmit(event) {
     showStatus(error.message || "Gemini APIの呼び出しに失敗しました。ネットワークと設定を確認してください。", "error");
     if (error.statusCode === 404 && error.suggestedModelId) {
       unavailableModelIds.add(settings.model);
-      for (const option of $("model-candidates").options) {
+      for (const option of modelCandidateSelect.options) {
         if (option.value === settings.model) option.remove();
+      }
+      if (![...modelCandidateSelect.options].some((option) => option.value)) {
+        resetModelCandidateSelect("候補を再取得してください");
       }
       showSuggestedModel(error.suggestedModelId);
     }
@@ -455,10 +478,19 @@ function initialize() {
   const clearModelCandidates = () => {
     pendingSuggestedModelId = "";
     unavailableModelIds = new Set();
-    $("model-candidates").replaceChildren();
+    resetModelCandidateSelect();
     modelRecommendation.replaceChildren();
     modelRecommendation.hidden = true;
   };
+  inputFields.model.addEventListener("input", syncCandidateToModelInput);
+  inputFields.model.addEventListener("change", syncCandidateToModelInput);
+  modelCandidateSelect.addEventListener("change", () => {
+    if (!modelCandidateSelect.value) return;
+    pendingSuggestedModelId = "";
+    inputFields.model.value = modelCandidateSelect.value;
+    persistSettings();
+    showStatus(`モデル「${modelCandidateSelect.value}」を選択しました。内容を確認して、もう一度生成してください。`);
+  });
   inputFields.apiKey.addEventListener("input", clearModelCandidates);
   inputFields.apiKey.addEventListener("change", clearModelCandidates);
   $("plan-form").addEventListener("submit", onSubmit);

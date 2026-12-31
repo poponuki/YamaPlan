@@ -48,6 +48,12 @@ async function waitFor(condition, label, timeout = 5000) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
+function candidateModelIds(doc) {
+  return [...doc.querySelectorAll("#model-candidate option")]
+    .map((option) => option.value)
+    .filter(Boolean);
+}
+
 async function runCoreTests() {
   await test("settings defaults and localStorage persistence", () => {
     const storage = memoryStorage();
@@ -279,6 +285,7 @@ async function runApplicationTests() {
           json: async () => ({
             models: [
               { name: "models/gemini-3.5-flash-lite", baseModelId: "gemini-3.5-flash-lite", displayName: "Gemini Flash Lite", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemma-4-26b-a4b-it", baseModelId: "gemma-4-26b-a4b-it", displayName: "Gemma 4 26B", supportedGenerationMethods: ["generateContent"] },
               { name: "models/embedding-001", baseModelId: "embedding-001", displayName: "Embedding", supportedGenerationMethods: ["embedContent"] },
             ],
           }),
@@ -288,17 +295,28 @@ async function runApplicationTests() {
       doc.getElementById("api-key").dispatchEvent(new win.Event("change", { bubbles: true }));
       doc.getElementById("model").value = "gemini-2.5-flash";
       doc.getElementById("load-models").click();
-      await waitFor(() => doc.querySelector("#model-candidates option"), "dynamic model suggestions");
+      await waitFor(() => candidateModelIds(doc).length > 0, "dynamic model suggestions");
       equal(requests.length, 1, "model discovery requests");
       equal(requests[0].url.pathname, "/v1beta/models", "ListModels endpoint");
       equal(requests[0].url.searchParams.has("key"), false, "model API key URL parameter");
       equal(requests[0].init.headers["x-goog-api-key"], "test-secret", "model API key header");
-      equal([...doc.querySelectorAll("#model-candidates option")].length, 1, "only generateContent model offered");
-      equal(doc.querySelector("#model-candidates option").value, "gemini-3.5-flash-lite", "canonical successor model ID");
+      equal(candidateModelIds(doc).length, 2, "only generateContent models offered");
+      assert(!doc.getElementById("model-candidate").disabled, "candidate selector stayed disabled");
+      equal(doc.getElementById("model").value, "gemini-2.5-flash", "candidate fetch overwrote manual model input");
+      equal(doc.getElementById("model-candidate").value, "", "unavailable manual model was selected as a candidate");
       assert(doc.getElementById("app-status").textContent.includes("一覧に"), "unavailable legacy model was not flagged");
+      const candidateSelect = doc.getElementById("model-candidate");
+      candidateSelect.value = "gemini-3.5-flash-lite";
+      candidateSelect.dispatchEvent(new win.Event("change", { bubbles: true }));
+      equal(doc.getElementById("model").value, "gemini-3.5-flash-lite", "selecting model A updates model input");
+      candidateSelect.value = "gemma-4-26b-a4b-it";
+      candidateSelect.dispatchEvent(new win.Event("change", { bubbles: true }));
+      equal(doc.getElementById("model").value, "gemma-4-26b-a4b-it", "switching from model A to model B updates model input");
       doc.getElementById("model").value = "models/gemini-3.5-flash-lite";
+      doc.getElementById("model").dispatchEvent(new win.Event("input", { bubbles: true }));
       doc.getElementById("model").dispatchEvent(new win.Event("change", { bubbles: true }));
       equal(doc.getElementById("model").value, "gemini-3.5-flash-lite", "resource name normalized to model ID");
+      equal(candidateSelect.value, "gemini-3.5-flash-lite", "manual model input syncs to matching candidate");
     });
 
     await test("legacy-model 404 then candidate refresh keeps the successor action available", async () => {
@@ -319,6 +337,7 @@ async function runApplicationTests() {
         };
       };
       doc.getElementById("model").value = "gemini-2.5-flash-lite";
+      doc.getElementById("model").dispatchEvent(new win.Event("input", { bubbles: true }));
       doc.getElementById("generate-button").click();
       await waitFor(() => doc.getElementById("model-recommendation").textContent.includes("gemini-3.5-flash-lite"), "successor model recommendation");
       const message = doc.getElementById("app-status").textContent + doc.getElementById("model-recommendation").textContent;
@@ -327,8 +346,8 @@ async function runApplicationTests() {
       assert(!message.includes("header-secret"), "response header was exposed");
       equal(responseHeaderReads, 0, "response headers were accessed");
       assert(!message.includes("Sensitive detail"), "raw API error message was displayed");
-      equal([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-2.5-flash-lite"), false, "failed legacy candidate remained selectable");
-      assert([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-3.5-flash-lite"), "listed successor candidate was lost");
+      equal(candidateModelIds(doc).includes("gemini-2.5-flash-lite"), false, "failed legacy candidate remained selectable");
+      assert(candidateModelIds(doc).includes("gemini-3.5-flash-lite"), "listed successor candidate was lost");
 
       let refreshRequests = 0;
       win.fetch = async (url, init) => {
@@ -341,6 +360,7 @@ async function runApplicationTests() {
             models: [
               { name: "models/gemini-2.5-flash-lite", baseModelId: "gemini-2.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
               { name: "models/gemini-3.5-flash-lite", baseModelId: "gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemma-4-26b-a4b-it", baseModelId: "gemma-4-26b-a4b-it", supportedGenerationMethods: ["generateContent"] },
             ],
           }),
         };
@@ -350,19 +370,30 @@ async function runApplicationTests() {
       equal(refreshRequests, 1, "candidate list refresh count");
       equal(doc.getElementById("model").value, "gemini-2.5-flash-lite", "old model text should remain until the user chooses");
       assert(doc.getElementById("model-recommendation").textContent.includes("gemini-3.5-flash-lite"), "successor recommendation disappeared after refresh");
-      equal([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-2.5-flash-lite"), false, "retired model returned to the refreshed candidates");
-      assert([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-3.5-flash-lite"), "successor missing after refresh");
+      equal(candidateModelIds(doc).includes("gemini-2.5-flash-lite"), false, "retired model returned to the refreshed candidates");
+      assert(candidateModelIds(doc).includes("gemini-3.5-flash-lite"), "successor missing after refresh");
       const selectButton = doc.querySelector("#model-recommendation button");
       assert(selectButton, "listed successor did not get an explicit select action after refresh");
       selectButton.click();
       equal(doc.getElementById("model").value, "gemini-3.5-flash-lite", "successor model selection");
+      equal(doc.getElementById("model-candidate").value, "gemini-3.5-flash-lite", "successor recommendation syncs candidate selector");
       equal(requestCount, 1, "selecting successor unexpectedly generated another request");
       equal(JSON.parse(win.localStorage.getItem(core.SETTINGS_KEY)).model, "gemini-3.5-flash-lite", "successor selection persistence");
+      doc.getElementById("load-models").click();
+      await waitFor(() => doc.getElementById("app-status").textContent.includes("2件取得"), "second candidate refresh");
+      equal(refreshRequests, 2, "second candidate list refresh count");
+      equal(doc.getElementById("model-candidate").value, "gemini-3.5-flash-lite", "refresh did not preserve the current candidate selection");
+      doc.getElementById("model-candidate").value = "gemma-4-26b-a4b-it";
+      doc.getElementById("model-candidate").dispatchEvent(new win.Event("change", { bubbles: true }));
+      equal(doc.getElementById("model").value, "gemma-4-26b-a4b-it", "candidate reselection after refresh did not update model input");
     });
 
     await test("successor not in current candidates is identified without offering an unsafe action", async () => {
       doc.getElementById("api-key").value = "test-other-key";
       doc.getElementById("api-key").dispatchEvent(new win.Event("input", { bubbles: true }));
+      equal(doc.getElementById("model-candidate").disabled, true, "API-key change did not disable stale model candidates");
+      equal(candidateModelIds(doc).length, 0, "API-key change retained stale model candidates");
+      equal(doc.getElementById("model-recommendation").hidden, true, "API-key change retained stale successor recommendation");
       win.fetch = async (url) => new URL(url).pathname.endsWith("/models")
         ? { ok: true, json: async () => ({ models: [{ name: "models/gemini-other", supportedGenerationMethods: ["generateContent"] }] }) }
         : {
@@ -371,8 +402,9 @@ async function runApplicationTests() {
           json: async () => ({ error: { message: "Please update your code to use models/gemini-3.5-flash-lite." } }),
         };
       doc.getElementById("load-models").click();
-      await waitFor(() => doc.querySelector("#model-candidates option"), "replacement-key model list");
+        await waitFor(() => candidateModelIds(doc).length > 0, "replacement-key model list");
       doc.getElementById("model").value = "gemini-2.5-flash-lite";
+        doc.getElementById("model").dispatchEvent(new win.Event("input", { bubbles: true }));
       doc.getElementById("generate-button").click();
       await waitFor(() => doc.getElementById("model-recommendation").textContent.includes("gemini-3.5-flash-lite"), "unlisted successor explanation");
       assert(doc.getElementById("model-recommendation").textContent.includes("候補一覧にない"), "unlisted successor was not distinguished");
@@ -459,8 +491,8 @@ async function runApplicationTests() {
     await test("PWA service worker registers on a secure local origin", async () => {
       assert("serviceWorker" in win.navigator, "Service Worker API unavailable");
       await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
-      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v4"), "offline app shell cache");
-      const cache = await caches.open("yamaplan-static-v4");
+      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v5"), "offline app shell cache");
+      const cache = await caches.open("yamaplan-static-v5");
       const assets = ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
       await waitFor(async () => {
         const cached = await Promise.all(assets.map((asset) => cache.match(new URL(asset, win.location.href))));

@@ -88,6 +88,8 @@ h2 { font-size: 20px; letter-spacing: -.035em; margin: 0; }
 .field-wide { grid-column: 1 / -1; }
 .model-input-group { display: flex; align-items: stretch; gap: 7px; }
 .model-input-group input { min-width: 0; flex: 1; }
+.model-candidate { width: 100%; min-height: 39px; margin-top: 7px; padding: 0 10px; border: 1px solid #d9e6dc; border-radius: 8px; color: var(--ink); background: #fff; font: inherit; font-size: 11px; }
+.model-candidate:disabled { color: #849188; background: #f6f7f5; }
 .button-model { flex: 0 0 auto; padding: 0 10px; border: 1px solid #d9e6dc; border-radius: 8px; background: #f6faf6; color: var(--green); font-size: 10px; }
 .button-model:hover:not(:disabled) { background: var(--green-soft); }
 .model-recommendation { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: -7px 0 18px; padding: 12px 14px; border: 1px solid #e8d6a8; border-radius: 9px; color: #725d2c; background: var(--amber-bg); font-size: 12px; line-height: 1.6; }

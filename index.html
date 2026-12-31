@@ -80,11 +80,13 @@
                   <label class="field">
                     <span>Geminiモデル名</span>
                     <div class="model-input-group">
-                      <input id="model" name="model" type="text" list="model-candidates" maxlength="100" autocomplete="off" spellcheck="false" placeholder="APIキーでモデル一覧を取得">
+                      <input id="model" name="model" type="text" maxlength="100" autocomplete="off" spellcheck="false" placeholder="候補から選択、またはIDを手入力">
                       <button id="load-models" class="button button-model" type="button">候補を取得</button>
                     </div>
-                    <datalist id="model-candidates"></datalist>
-                    <small class="field-help">キーごとの最新候補から選択してください。手入力はモデルIDのみ（models/ は不要）。</small>
+                    <select id="model-candidate" class="model-candidate" aria-label="Geminiモデル候補" disabled>
+                      <option value="">候補を取得してください</option>
+                    </select>
+                    <small class="field-help">候補一覧は入力文字列に影響されず選べます。直接入力も可能です（models/ は不要）。</small>
                   </label>
                   <label class="field field-wide">
                     <span>Gemini APIキー</span>
