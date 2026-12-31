@@ -35,6 +35,8 @@ Googleの現行案内では、`gemini-2.5-flash` は非推奨とされ、置き�
 
 依存パッケージ、ビルドツールは不要です。コアのテストは Node.js の組み込みテストランナーで実行できます。ブラウザー上の `tests/browser-tests.html` は、ストレージ、入力検証、生成・コピー、履歴のDOM安全性、APIキー秘匿、APIエラー、PWA登録などをモックAPIで確認します（実際のGemini API接続は行いません）。
 
+生成したYAMAP・LINE向け文章は、各 `■` 見出しが新しい行から始まるよう共通整形します。ヤマリン向け文章にはこの整形を適用しません。
+
 ```sh
 node --test tests/core.test.mjs
 ```

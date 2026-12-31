@@ -12,6 +12,7 @@ import {
   getGeminiApiError,
   normalizeModelName,
   parseArticles,
+  placeSectionMarkersOnNewLines,
   readHistory,
   readSettings,
   redactSecret,
@@ -288,7 +289,10 @@ async function generateArticles(settings, inputs) {
   return Object.fromEntries(
     Object.entries(parsed).map(([key, text]) => [
       key,
-      appendVerificationNote(redactSecret(text, settings.apiKey)),
+      appendVerificationNote(redactSecret(
+        key === "yamap" || key === "line" ? placeSectionMarkersOnNewLines(text) : text,
+        settings.apiKey,
+      )),
     ]),
   );
 }

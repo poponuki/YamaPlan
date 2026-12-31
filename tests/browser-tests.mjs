@@ -154,6 +154,13 @@ async function runCoreTests() {
     assert(rejected, "incomplete response was accepted");
   });
 
+  await test("YAMAP and LINE markers use new lines without disturbing existing breaks", () => {
+    equal(core.placeSectionMarkersOnNewLines("YAMAP本文■集合\n■装備"), "YAMAP本文\n■集合\n■装備", "YAMAP marker formatting");
+    equal(core.placeSectionMarkersOnNewLines("LINE本文■集合\n■装備"), "LINE本文\n■集合\n■装備", "LINE marker formatting");
+    equal(core.placeSectionMarkersOnNewLines("本文  ■集合\n\n  ■装備"), "本文\n■集合\n\n■装備", "existing line breaks");
+    equal(core.placeSectionMarkersOnNewLines("■集合\n■装備"), "■集合\n■装備", "already-started headings");
+  });
+
   await test("copy handler helper forwards editable text and rejects unavailable clipboard", async () => {
     let copied = "";
     await core.copyText("edited plan", { writeText: async (value) => { copied = value; } });
@@ -211,7 +218,7 @@ async function runStaticSecurityTests() {
     equal(manifest.display, "standalone", "PWA display mode");
     assert(manifest.icons.some((icon) => icon.src.endsWith(".png")), "iOS PNG icon missing from manifest");
     assert(swSource.includes("CACHE_NAME") && swSource.includes("event.respondWith"), "offline service worker missing");
-    equal(swSource.match(/const CACHE_NAME = "([^"]+)"/)?.[1], "yamaplan-static-v6", "service worker cache version");
+    equal(swSource.match(/const CACHE_NAME = "([^"]+)"/)?.[1], "yamaplan-static-v7", "service worker cache version");
     const appDocument = new DOMParser().parseFromString(html, "text/html");
     assert(appDocument.querySelector("#model-candidate"), "independent model candidate selector is missing");
     assert(!appDocument.querySelector("input[list='model-candidates']"), "filtering model datalist is still present");
@@ -225,11 +232,13 @@ async function runApplicationTests() {
   const oldHistory = localStorage.getItem(core.HISTORY_KEY);
   let frame;
   try {
-    const staleCache = await caches.open("yamaplan-static-v5");
-    await staleCache.put(
-      new URL("../index.html", location.href).toString(),
-      new Response('<!doctype html><input list="model-candidates">', { headers: { "Content-Type": "text/html" } }),
-    );
+    for (const version of ["v5", "v6"]) {
+      const staleCache = await caches.open(`yamaplan-static-${version}`);
+      await staleCache.put(
+        new URL("../index.html", location.href).toString(),
+        new Response('<!doctype html><input list="model-candidates">', { headers: { "Content-Type": "text/html" } }),
+      );
+    }
     const hostileEntry = {
       id: "hostile-test",
       createdAt: new Date().toISOString(),
@@ -431,9 +440,9 @@ async function runApplicationTests() {
           status: 200,
           json: async () => ({
             candidates: [{ content: { parts: [{ text: JSON.stringify({
-              yamap: "YAMAP test-secret",
-              line: "LINE plan",
-              yamarii: "YAMARII plan",
+              yamap: "YAMAP■集合\n■装備 test-secret",
+              line: "LINE■集合\n■装備",
+              yamarii: "YAMARII■plan",
             }) }] } }],
           }),
         };
@@ -453,6 +462,16 @@ async function runApplicationTests() {
         assert(text.endsWith(core.VERIFICATION_NOTE), `${field} is missing the required suffix`);
         assert(!text.includes("test-secret"), `${field} contains the API key`);
       }
+      const yamapText = doc.getElementById("yamap-text").value;
+      assert(yamapText.includes("YAMAP\n■集合\n■装備"), "YAMAP inline or existing section marker was not placed on a new line");
+      assert(!yamapText.includes("\n\n■"), "YAMAP formatting added a duplicate blank line");
+      equal(yamapText.split("\n").filter((line) => line.startsWith("■")).length, 2, "YAMAP marker line count");
+      const lineText = doc.getElementById("line-text").value;
+      assert(lineText.includes("LINE\n■集合\n■装備"), "LINE inline or existing section marker was not placed on a new line");
+      assert(!lineText.includes("\n\n■"), "LINE formatting added a duplicate blank line");
+      equal(lineText.split("\n").filter((line) => line.startsWith("■")).length, 2, "LINE marker line count");
+      const yamariiText = doc.getElementById("yamarii-text").value;
+      assert(yamariiText.includes("YAMARII■plan"), "YAMARII text was modified by YAMAP/LINE formatting");
       const saved = win.localStorage.getItem(core.HISTORY_KEY);
       assert(saved && !saved.includes("test-secret") && !saved.includes('"apiKey"'), "history contains API key data");
       equal(JSON.parse(win.localStorage.getItem(core.SETTINGS_KEY)).apiKey, "test-secret", "API key local setting persistence");
@@ -500,10 +519,13 @@ async function runApplicationTests() {
     await test("PWA service worker registers on a secure local origin", async () => {
       assert("serviceWorker" in win.navigator, "Service Worker API unavailable");
       await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
-      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v6"), "updated offline app shell cache");
-      await waitFor(async () => !(await caches.keys()).includes("yamaplan-static-v5"), "stale v5 cache cleanup");
-      await waitFor(() => Boolean(win.navigator.serviceWorker.controller), "v6 service worker controls the app");
-      const cache = await caches.open("yamaplan-static-v6");
+      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v7"), "updated offline app shell cache");
+      await waitFor(async () => {
+        const keys = await caches.keys();
+        return !keys.includes("yamaplan-static-v5") && !keys.includes("yamaplan-static-v6");
+      }, "stale v5 and v6 cache cleanup");
+      await waitFor(() => Boolean(win.navigator.serviceWorker.controller), "v7 service worker controls the app");
+      const cache = await caches.open("yamaplan-static-v7");
       const assets = ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
       await waitFor(async () => {
         const cached = await Promise.all(assets.map((asset) => cache.match(new URL(asset, win.location.href))));
@@ -514,8 +536,8 @@ async function runApplicationTests() {
       }
       const cachedIndex = await cache.match(new URL("./index.html", win.location.href));
       const cachedHtml = await cachedIndex.text();
-      assert(cachedHtml.includes('id="model-candidate"'), "v6 cached app shell does not contain the new model selector");
-      assert(!cachedHtml.includes('list="model-candidates"'), "v6 cached app shell contains the old filtering datalist");
+      assert(cachedHtml.includes('id="model-candidate"'), "v7 cached app shell does not contain the model selector");
+      assert(!cachedHtml.includes('list="model-candidates"'), "v7 cached app shell contains the old filtering datalist");
       assert(doc.getElementById("model-candidate"), "controlled app DOM does not contain the new model selector");
     });
   } finally {

@@ -220,6 +220,15 @@ export function appendVerificationNote(text) {
   return `${withoutTrailingNote}\n\n${VERIFICATION_NOTE}`;
 }
 
+export function placeSectionMarkersOnNewLines(text) {
+  const source = String(text);
+  return source.replace(/[ \t]*■/g, (marker, offset) => {
+    const lineStart = source.lastIndexOf("\n", offset - 1) + 1;
+    const prefix = source.slice(lineStart, offset);
+    return /^[ \t]*$/.test(prefix) ? "■" : "\n■";
+  });
+}
+
 export function parseArticles(rawText) {
   const normalized = rawText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   const parsed = JSON.parse(normalized);

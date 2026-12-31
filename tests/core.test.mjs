@@ -14,6 +14,7 @@ import {
   getGeminiApiError,
   normalizeModelName,
   parseArticles,
+  placeSectionMarkersOnNewLines,
   readHistory,
   readSettings,
   redactSecret,
@@ -96,6 +97,17 @@ test("generated articles redact the key and always end with the verification not
 test("article response requires all three non-empty platform texts", () => {
   assert.deepEqual(parseArticles('{"yamap":"a","line":"b","yamarii":"c"}'), { yamap: "a", line: "b", yamarii: "c" });
   assert.throws(() => parseArticles('{"yamap":"a","line":"b"}'), /記事がありません/);
+});
+
+test("YAMAP and LINE section markers start new lines without duplicate blank lines", () => {
+  for (const [article, expected] of [
+    ["YAMAP本文■集合\n■装備", "YAMAP本文\n■集合\n■装備"],
+    ["LINE本文■集合\n■装備", "LINE本文\n■集合\n■装備"],
+  ]) {
+    assert.equal(placeSectionMarkersOnNewLines(article), expected);
+  }
+  assert.equal(placeSectionMarkersOnNewLines("本文  ■集合\n\n  ■装備"), "本文\n■集合\n\n■装備");
+  assert.equal(placeSectionMarkersOnNewLines("■集合\n■装備"), "■集合\n■装備");
 });
 
 test("settings validation rejects missing keys, unsafe model names, and invalid trip settings", () => {
