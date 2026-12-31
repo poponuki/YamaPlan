@@ -49,34 +49,56 @@
                 <input id="station" name="station" type="text" required maxlength="100" placeholder="例: 新宿駅">
               </label>
               <label class="field">
-                <span>山の名前 <span class="required-mark" aria-hidden="true">*</span></span>
-                <input id="mountain" name="mountain" type="text" required maxlength="100" placeholder="例: 大菩薩嶺">
-              </label>
-              <label class="field">
                 <span>登山日 <span class="required-mark" aria-hidden="true">*</span></span>
                 <input id="hike-date" name="date" type="date" required>
               </label>
             </div>
 
-            <div class="place-grid">
-              <div class="field">
-                <span id="mountain-candidate-label">山の場所を特定 <span class="required-mark" aria-hidden="true">*</span></span>
-                <button id="find-mountain-candidates" class="button button-model" type="button">同名の山候補を取得</button>
-                <select id="mountain-candidate" class="model-candidate" aria-labelledby="mountain-candidate-label" disabled>
-                  <option value="">山名を入力して候補を取得してください</option>
-                </select>
-                <small class="field-help">候補の地域・都道府県・標高はGeminiによる推定です。場所を必ず選び、公式情報で確認してください。</small>
-              </div>
-              <div class="field">
-                <span id="trailhead-candidate-label">登山口 <span class="required-mark" aria-hidden="true">*</span></span>
-                <button id="find-trailhead-candidates" class="button button-model" type="button" disabled>登山口候補を取得</button>
-                <select id="trailhead-candidate" class="model-candidate" aria-labelledby="trailhead-candidate-label" disabled>
-                  <option value="">先に山の候補を選択してください</option>
-                </select>
-                <small class="field-help">登山口・駐車場候補も推定です。選択後に最新の公式情報で確認してください。</small>
+            <section class="place-flow" aria-label="山と登山口の選択">
+              <ol class="place-progress" aria-label="選択手順">
+                <li id="mountain-progress" aria-current="step"><span>1</span><strong>山を特定</strong></li>
+                <li id="trailhead-progress"><span>2</span><strong>登山口を選択</strong></li>
+              </ol>
+              <div class="place-steps">
+                <section id="mountain-step" class="place-step" data-state="waiting" aria-labelledby="mountain-step-title">
+                  <div class="place-step-heading">
+                    <span class="place-step-number" aria-hidden="true">1</span>
+                    <div><h3 id="mountain-step-title">山の場所を特定</h3><p id="mountain-step-status">山名を入力して候補を取得</p></div>
+                  </div>
+                  <label class="field" for="mountain">
+                    <span>山の名前 <span class="required-mark" aria-hidden="true">*</span></span>
+                    <input id="mountain" name="mountain" type="text" required maxlength="100" placeholder="例: 金峰山">
+                  </label>
+                  <button id="find-mountain-candidates" class="button button-place-action" type="button" aria-busy="false">
+                    同名の山候補を取得
+                  </button>
+                  <label class="field place-choice-field" for="mountain-candidate">
+                    <span>地域・都道府県・標高を確認して選択</span>
+                    <select id="mountain-candidate" class="model-candidate" aria-labelledby="mountain-step-title" disabled>
+                      <option value="">山名を入力して候補を取得してください</option>
+                    </select>
+                  </label>
+                  <small class="field-help">候補はGeminiによる推定です。選択後も地図・公式情報で場所を確認してください。</small>
+                </section>
+                <section id="trailhead-step" class="place-step" data-state="blocked" aria-labelledby="trailhead-step-title">
+                  <div class="place-step-heading">
+                    <span class="place-step-number" aria-hidden="true">2</span>
+                    <div><h3 id="trailhead-step-title">登山口・駐車場を選択</h3><p id="trailhead-step-status">先に山の場所を確定してください</p></div>
+                  </div>
+                  <button id="find-trailhead-candidates" class="button button-place-action" type="button" aria-busy="false" disabled>
+                    登山口候補を取得
+                  </button>
+                  <label class="field place-choice-field" for="trailhead-candidate">
+                    <span>登山口を選択</span>
+                    <select id="trailhead-candidate" class="model-candidate" aria-labelledby="trailhead-step-title" disabled>
+                      <option value="">先に山の候補を選択してください</option>
+                    </select>
+                  </label>
+                  <small class="field-help">候補と駐車場情報は推定です。最新の登山道・営業情報を確認してください。</small>
+                </section>
               </div>
               <p id="place-candidate-status" class="place-candidate-status field-wide" role="status" aria-live="polite"></p>
-            </div>
+            </section>
 
             <div class="field-grid reference-grid">
               <label class="field">

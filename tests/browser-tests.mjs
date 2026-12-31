@@ -13,6 +13,20 @@ function equal(actual, expected, message) {
   assert(actual === expected, `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 }
 
+function contrastRatio(foreground, background) {
+  const luminance = (color) => {
+    const channels = color.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+    assert(channels?.length === 3, `unable to parse rendered color ${color}`);
+    const linear = channels.map((channel) => {
+      const value = channel / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  };
+  const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+  return (values[0] + 0.05) / (values[1] + 0.05);
+}
+
 async function test(name, callback) {
   const item = document.createElement("li");
   try {
@@ -260,16 +274,17 @@ async function runCoreTests() {
 
 async function runStaticSecurityTests() {
   const appUrl = new URL("../index.html", location.href);
-  const [htmlResponse, appResponse, coreResponse, swResponse, readmeResponse, manifestResponse] = await Promise.all([
+  const [htmlResponse, appResponse, coreResponse, swResponse, readmeResponse, manifestResponse, styleResponse] = await Promise.all([
     fetch(appUrl),
     fetch(new URL("../app.mjs", location.href)),
     fetch(new URL("../core.mjs", location.href)),
     fetch(new URL("../sw.js", location.href)),
     fetch(new URL("../README.md", location.href)),
     fetch(new URL("../manifest.json", location.href)),
+    fetch(new URL("../styles.css", location.href)),
   ]);
-  const [html, appSource, coreSource, swSource, readme, manifestText] = await Promise.all([
-    htmlResponse.text(), appResponse.text(), coreResponse.text(), swResponse.text(), readmeResponse.text(), manifestResponse.text(),
+  const [html, appSource, coreSource, swSource, readme, manifestText, styleText] = await Promise.all([
+    htmlResponse.text(), appResponse.text(), coreResponse.text(), swResponse.text(), readmeResponse.text(), manifestResponse.text(), styleResponse.text(),
   ]);
 
   await test("no unsafe HTML injection sinks or console logging", () => {
@@ -310,12 +325,28 @@ async function runStaticSecurityTests() {
     equal(manifest.display, "standalone", "PWA display mode");
     assert(manifest.icons.some((icon) => icon.src.endsWith(".png")), "iOS PNG icon missing from manifest");
     assert(swSource.includes("CACHE_NAME") && swSource.includes("event.respondWith"), "offline service worker missing");
-    equal(swSource.match(/const CACHE_NAME = "([^"]+)"/)?.[1], "yamaplan-static-v9", "service worker cache version");
+    equal(swSource.match(/const CACHE_NAME = "([^"]+)"/)?.[1], "yamaplan-static-v10", "service worker cache version");
     const appDocument = new DOMParser().parseFromString(html, "text/html");
     assert(appDocument.querySelector("#model-candidate"), "independent model candidate selector is missing");
     assert(!appDocument.querySelector("input[list='model-candidates']"), "filtering model datalist is still present");
     assert(readme.includes("Cloudflare Access") && readme.includes("HTTPリファラー制限"), "deployment/security guidance missing");
     assert(readme.includes("JSONバックアップ") && readme.includes("サイトデータ消去"), "local data-loss guidance missing");
+  });
+
+  await test("place-selection actions have prominent touch and keyboard styles", () => {
+    const appDocument = new DOMParser().parseFromString(html, "text/html");
+    for (const id of ["mountain-step", "trailhead-step", "mountain-progress", "trailhead-progress"]) {
+      assert(appDocument.getElementById(id), `${id} workflow indicator is missing`);
+    }
+    for (const id of ["find-mountain-candidates", "find-trailhead-candidates"]) {
+      const button = appDocument.getElementById(id);
+      assert(button?.classList.contains("button-place-action"), `${id} lacks primary action styling`);
+      assert(button.hasAttribute("aria-busy"), `${id} lacks loading state semantics`);
+    }
+    assert(/\.button-place-action\s*\{[^}]*min-height:\s*52px/s.test(styleText), "large touch target style missing");
+    assert(/\.button-place-action:focus-visible\s*\{[^}]*outline/s.test(styleText), "keyboard focus style missing");
+    assert(/\.button-place-action:disabled\s*\{[^}]*background:[^;}]+/s.test(styleText), "disabled state style missing");
+    assert(/\.button-place-action\[aria-busy="true"\]/.test(styleText), "loading state style missing");
   });
 }
 
@@ -352,6 +383,26 @@ async function runApplicationTests() {
     const win = frame.contentWindow;
     const doc = frame.contentDocument;
 
+    await test("place steps expose current progress and prominent accessible actions", () => {
+      const mountainAction = doc.getElementById("find-mountain-candidates");
+      const trailheadAction = doc.getElementById("find-trailhead-candidates");
+      assert(mountainAction, "mountain action missing");
+      assert(trailheadAction.disabled, "trailhead action should be disabled before mountain selection");
+      assert(doc.getElementById("mountain-progress").getAttribute("aria-current") === "step", "first step is not marked current");
+      assert(!doc.getElementById("trailhead-progress").hasAttribute("aria-current"), "blocked step is marked current");
+      const style = win.getComputedStyle(mountainAction);
+      assert(Number.parseFloat(style.minHeight) >= 52, `touch target too small: ${style.minHeight}`);
+      assert(style.backgroundColor !== "rgba(0, 0, 0, 0)", "primary action has no visible background");
+      assert(style.color !== "rgba(0, 0, 0, 0)", "primary action has no visible text");
+      mountainAction.focus();
+      equal(doc.activeElement, mountainAction, "mountain action keyboard focus");
+      const disabledStyle = win.getComputedStyle(trailheadAction);
+      equal(disabledStyle.opacity, "1", "disabled action opacity");
+      assert(disabledStyle.cursor === "not-allowed", "disabled action affordance is missing");
+      assert(disabledStyle.backgroundColor !== style.backgroundColor, "disabled action does not look distinct");
+      assert(contrastRatio(disabledStyle.color, disabledStyle.backgroundColor) >= 4.5, "disabled action label contrast is below 4.5:1");
+    });
+
     await test("hostile history renders as text and restored links stay trusted", () => {
       assert(!doc.querySelector("#history-list img, #history-list script"), "history created executable markup");
       equal(doc.querySelector(".history-title").textContent, hostileEntry.inputs.mountain, "history title text");
@@ -384,6 +435,48 @@ async function runApplicationTests() {
       doc.getElementById("generate-button").click();
       assert(doc.getElementById("app-status").textContent.includes("モデル名"), "invalid model message missing");
       equal(fetchCalls, 0, "request sent with invalid model");
+    });
+
+    await test("place actions announce loading and advance selection in order", async () => {
+      doc.getElementById("api-key").value = "test-secret";
+      doc.getElementById("api-key").dispatchEvent(new win.Event("input", { bubbles: true }));
+      doc.getElementById("model").value = "gemini-3.5-flash-lite";
+      doc.getElementById("model").dispatchEvent(new win.Event("input", { bubbles: true }));
+      doc.getElementById("mountain").value = "テスト山";
+      doc.getElementById("mountain").dispatchEvent(new win.Event("input", { bubbles: true }));
+      const mountainAction = doc.getElementById("find-mountain-candidates");
+      let resolveMountain;
+      win.fetch = () => new Promise((resolve) => { resolveMountain = resolve; });
+      mountainAction.click();
+      await waitFor(() => Boolean(resolveMountain) && mountainAction.getAttribute("aria-busy") === "true", "mountain candidate loading state");
+      assert(mountainAction.disabled, "mountain action remained enabled while loading");
+      equal(doc.getElementById("mountain-step").dataset.state, "loading", "mountain step loading state");
+      resolveMountain({
+        ok: true,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ mountains: [{ name: "テスト山", prefecture: "テスト県", region: "テスト地域", elevation: "不明", distinguishingInfo: "テスト候補" }] }) }] } }] }),
+      });
+      await waitFor(() => candidateIds(doc, "#mountain-candidate").length === 1, "mountain candidate");
+      equal(mountainAction.getAttribute("aria-busy"), "false", "mountain action loading state cleared");
+      doc.getElementById("mountain-candidate").value = "mountain-1";
+      doc.getElementById("mountain-candidate").dispatchEvent(new win.Event("change", { bubbles: true }));
+      equal(doc.getElementById("mountain-step").dataset.state, "selected", "mountain step selection state");
+      equal(doc.getElementById("trailhead-progress").getAttribute("aria-current"), "step", "trailhead step becomes current");
+      assert(!doc.getElementById("find-trailhead-candidates").disabled, "trailhead action did not unlock");
+
+      const trailheadAction = doc.getElementById("find-trailhead-candidates");
+      let resolveTrailhead;
+      win.fetch = () => new Promise((resolve) => { resolveTrailhead = resolve; });
+      trailheadAction.click();
+      await waitFor(() => Boolean(resolveTrailhead) && trailheadAction.getAttribute("aria-busy") === "true", "trailhead candidate loading state");
+      assert(trailheadAction.disabled, "trailhead action remained enabled while loading");
+      resolveTrailhead({
+        ok: true,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ trailheads: [{ name: "テスト登山口", location: "テスト地域", parkingInfo: "未確認", distinguishingInfo: "テスト候補" }] }) }] } }] }),
+      });
+      await waitFor(() => candidateIds(doc, "#trailhead-candidate").length === 1, "trailhead candidate");
+      doc.getElementById("trailhead-candidate").value = "trailhead-1";
+      doc.getElementById("trailhead-candidate").dispatchEvent(new win.Event("change", { bubbles: true }));
+      equal(doc.getElementById("trailhead-step").dataset.state, "selected", "trailhead step selection state");
     });
 
     await test("current model discovery uses the saved API key and flags retired saved IDs", async () => {
@@ -779,13 +872,13 @@ async function runApplicationTests() {
     await test("PWA service worker registers on a secure local origin", async () => {
       assert("serviceWorker" in win.navigator, "Service Worker API unavailable");
       await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
-      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v9"), "updated offline app shell cache");
+      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v10"), "updated offline app shell cache");
       await waitFor(async () => {
         const keys = await caches.keys();
         return !keys.includes("yamaplan-static-v7") && !keys.includes("yamaplan-static-v8");
       }, "stale v7 and v8 cache cleanup");
-      await waitFor(() => Boolean(win.navigator.serviceWorker.controller), "v9 service worker controls the app");
-      const cache = await caches.open("yamaplan-static-v9");
+      await waitFor(() => Boolean(win.navigator.serviceWorker.controller), "v10 service worker controls the app");
+      const cache = await caches.open("yamaplan-static-v10");
       const assets = ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
       await waitFor(async () => {
         const cached = await Promise.all(assets.map((asset) => cache.match(new URL(asset, win.location.href))));

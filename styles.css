@@ -77,7 +77,31 @@ h2 { font-size: 20px; letter-spacing: -.035em; margin: 0; }
 .field input:focus { border-color: #6ea88b; outline: 3px solid rgba(110, 168, 139, .18); }
 .field small { color: var(--muted); font-size: 10px; font-weight: 500; }
 .field .field-help { line-height: 1.55; }
-.place-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 14px; margin-top: 16px; }
+.place-flow { margin-top: 22px; padding: 18px; border: 1px solid #dfe9e1; border-radius: 13px; background: #f8faf7; }
+.place-progress { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; list-style: none; margin: 0 0 14px; padding: 0; }
+.place-progress li { display: flex; align-items: center; gap: 9px; min-height: 36px; color: #64746d; font-size: 11px; }
+.place-progress li > span { display: grid; place-items: center; width: 28px; height: 28px; flex: 0 0 28px; border: 1px solid #c8d6ca; border-radius: 50%; color: #56665c; background: #edf1ed; font-size: 12px; font-weight: 800; }
+.place-progress li[aria-current="step"] { color: #153d32; }
+.place-progress li[data-complete="true"] { color: #245c49; }
+.place-progress li[aria-current="step"] > span, .place-progress li[data-complete="true"] > span { border-color: #245c49; color: #fff; background: #245c49; }
+.place-steps { display: grid; gap: 12px; }
+.place-step { display: grid; gap: 12px; padding: 16px; border: 1px solid #dce5de; border-radius: 11px; background: #fff; }
+.place-step[data-state="blocked"] { border-style: dashed; background: #f2f4f1; }
+.place-step[data-state="selected"] { border-color: #83b49a; box-shadow: inset 3px 0 #347558; }
+.place-step-heading { display: flex; align-items: center; gap: 11px; }
+.place-step-number { display: grid; place-items: center; width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px; color: #245c49; background: #e8f1ec; font-size: 14px; font-weight: 850; }
+.place-step h3 { margin: 0; color: #1b2b26; font-size: 14px; letter-spacing: -.01em; }
+.place-step-heading p { margin: 3px 0 0; color: #65756c; font-size: 11px; line-height: 1.45; }
+.place-step[data-state="blocked"] .place-step-heading p { color: #68736c; }
+.place-choice-field { gap: 5px; }
+.button-place-action { width: 100%; min-height: 52px; padding: 10px 14px; border: 1px solid #153d32; border-radius: 9px; color: #fff; background: #245c49; box-shadow: 0 3px 8px rgba(21, 61, 50, .14); font-size: 14px; font-weight: 800; letter-spacing: .01em; }
+.button-place-action:hover:not(:disabled) { background: #153d32; }
+.button-place-action:active:not(:disabled) { background: #102f27; box-shadow: inset 0 2px 4px rgba(0, 0, 0, .18); transform: translateY(1px); }
+.button-place-action:focus-visible { outline: 3px solid #85bda4; outline-offset: 3px; }
+button.button-place-action:disabled { border-color: #cbd5cd; color: #53625a; background: #e5eae5; box-shadow: none; opacity: 1; }
+.button-place-action[aria-busy="true"] { color: #fff; background: #526e60; cursor: progress; }
+.button-place-action[aria-busy="true"]::before { content: ""; display: inline-block; width: 14px; height: 14px; margin: 0 9px -2px 0; border: 2px solid rgba(255,255,255,.5); border-top-color: #fff; border-radius: 50%; animation: place-spin .8s linear infinite; }
+@keyframes place-spin { to { transform: rotate(360deg); } }
 .reference-grid { margin-top: 16px; }
 .place-candidate-status { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .place-candidate-status:empty { display: none; }
@@ -171,7 +195,10 @@ h2 { font-size: 20px; letter-spacing: -.035em; margin: 0; }
   .mobile-break { display: initial; }
   .intro > p:not(.eyebrow):not(.privacy-notice) { font-size: 12px; line-height: 1.7; }
   .form-card, .history-card, .results-card { padding: 18px 15px; border-radius: 12px; }
-  .field-grid, .place-grid { grid-template-columns: 1fr; gap: 13px; }
+  .field-grid { grid-template-columns: 1fr; gap: 13px; }
+  .place-flow { margin-top: 16px; padding: 12px; }
+  .place-step { padding: 13px; gap: 10px; }
+  .button-place-action { min-height: 54px; font-size: 14px; }
   .settings-grid { grid-template-columns: 1fr 1fr; }
   .field-wide { grid-column: 1 / -1; }
   .history-list { grid-template-columns: 1fr; }

@@ -236,6 +236,7 @@ function restoreEntry(entry) {
     selectedMountain ? "登山口候補を取得してください" : "先に山の候補を選択してください",
   );
   $("find-trailhead-candidates").disabled = !selectedMountain;
+  updatePlaceProgress();
   placeCandidateStatus.textContent = selectedMountain && selectedTrailhead
     ? "履歴から選択内容を復元しました。候補の位置・登山口は推定なので最新情報を確認してください。"
     : "この履歴には場所の選択内容がありません。山と登山口を選び直してください。";
@@ -364,6 +365,56 @@ function trailheadCandidateLabel(candidate) {
   return `${candidate.name} — ${candidate.location} — 駐車場: ${candidate.parkingInfo} — ${candidate.distinguishingInfo}（AI推定）`;
 }
 
+function updatePlaceProgress() {
+  const mountainStep = $("mountain-step");
+  const trailheadStep = $("trailhead-step");
+  const mountainProgress = $("mountain-progress");
+  const trailheadProgress = $("trailhead-progress");
+  const mountainLoading = $("find-mountain-candidates").getAttribute("aria-busy") === "true";
+  const trailheadLoading = $("find-trailhead-candidates").getAttribute("aria-busy") === "true";
+  const mountainState = mountainLoading
+    ? "loading"
+    : selectedMountain
+      ? "selected"
+      : mountainCandidates.length
+        ? "choosing"
+        : "waiting";
+  const trailheadState = !selectedMountain
+    ? "blocked"
+    : trailheadLoading
+      ? "loading"
+      : selectedTrailhead
+        ? "selected"
+        : trailheadCandidates.length
+          ? "choosing"
+          : "waiting";
+
+  mountainStep.dataset.state = mountainState;
+  trailheadStep.dataset.state = trailheadState;
+  mountainProgress.dataset.complete = String(Boolean(selectedMountain));
+  trailheadProgress.dataset.complete = String(Boolean(selectedTrailhead));
+  mountainProgress.removeAttribute("aria-current");
+  trailheadProgress.removeAttribute("aria-current");
+  (selectedMountain ? trailheadProgress : mountainProgress).setAttribute("aria-current", "step");
+
+  $("mountain-step-status").textContent = mountainLoading
+    ? "候補を取得中"
+    : selectedMountain
+      ? `${selectedMountain.name}を選択済み`
+      : mountainCandidates.length
+        ? "候補の場所を確認して選択"
+        : "山名を入力して候補を取得";
+  $("trailhead-step-status").textContent = !selectedMountain
+    ? "先に山の場所を確定してください"
+    : trailheadLoading
+      ? "候補を取得中"
+      : selectedTrailhead
+        ? `${selectedTrailhead.name}を選択済み`
+        : trailheadCandidates.length
+          ? "候補の登山口を確認して選択"
+          : "山の選択後に候補を取得";
+}
+
 function setCandidateOptions(select, candidates, labelCandidate, selectedId, placeholderLabel) {
   const options = [new Option(placeholderLabel, "")];
   for (const candidate of candidates) {
@@ -379,6 +430,7 @@ function clearTrailheadCandidates(label = "先に山の候補を選択してく�
   trailheadCandidates = [];
   selectedTrailhead = null;
   setCandidateOptions(trailheadCandidateSelect, [], trailheadCandidateLabel, "", label);
+  updatePlaceProgress();
 }
 
 function clearPlaceCandidates(label = "山名を入力して候補を取得してください") {
@@ -388,6 +440,7 @@ function clearPlaceCandidates(label = "山名を入力して候補を取得し�
   clearTrailheadCandidates();
   $("find-trailhead-candidates").disabled = true;
   placeCandidateStatus.textContent = "";
+  updatePlaceProgress();
 }
 
 function handleModelFailure(error) {
@@ -484,8 +537,10 @@ async function findMountainCandidates() {
 
   const button = $("find-mountain-candidates");
   button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   button.textContent = "候補を取得中…";
   clearPlaceCandidates("Geminiで候補を取得しています…");
+  updatePlaceProgress();
   placeCandidateStatus.textContent = "候補はGeminiによる推定です。位置・標高・登山口を公式情報で確認してください。";
   try {
     const rawText = await requestGeminiText(
@@ -504,7 +559,9 @@ async function findMountainCandidates() {
     handleModelFailure(error);
   } finally {
     button.disabled = false;
+    button.setAttribute("aria-busy", "false");
     button.textContent = "同名の山候補を取得";
+    updatePlaceProgress();
   }
 }
 
@@ -521,8 +578,10 @@ async function findTrailheadCandidates() {
 
   const button = $("find-trailhead-candidates");
   button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   button.textContent = "候補を取得中…";
   clearTrailheadCandidates("Geminiで候補を取得しています…");
+  updatePlaceProgress();
   placeCandidateStatus.textContent = "登山口・駐車場候補はGeminiによる推定です。実際の場所や利用条件を確認してください。";
   try {
     const rawText = await requestGeminiText(
@@ -544,7 +603,9 @@ async function findTrailheadCandidates() {
     handleModelFailure(error);
   } finally {
     button.disabled = !selectedMountain;
+    button.setAttribute("aria-busy", "false");
     button.textContent = "登山口候補を取得";
+    updatePlaceProgress();
   }
 }
 
@@ -780,12 +841,14 @@ function initialize() {
     selectedMountain = mountainCandidates.find((candidate) => candidate.id === mountainCandidateSelect.value) ?? null;
     clearTrailheadCandidates();
     $("find-trailhead-candidates").disabled = !selectedMountain;
+    updatePlaceProgress();
     placeCandidateStatus.textContent = selectedMountain
       ? "山を選択しました。地域・標高はAI推定です。登山口候補を取得して選択してください。"
       : "候補の地域を確認して山を選択してください。";
   });
   trailheadCandidateSelect.addEventListener("change", () => {
     selectedTrailhead = trailheadCandidates.find((candidate) => candidate.id === trailheadCandidateSelect.value) ?? null;
+    updatePlaceProgress();
     if (selectedTrailhead) {
       placeCandidateStatus.textContent = "登山口を選択しました。山と登山口の候補情報は推定なので、地図・公式情報で確認してください。";
     }
@@ -800,6 +863,7 @@ function initialize() {
     button.addEventListener("click", () => copyArticle(button));
   });
   renderHistory();
+  updatePlaceProgress();
 
   if ("serviceWorker" in navigator && location.protocol !== "file:") {
     navigator.serviceWorker.register("./sw.js").catch(() => {
