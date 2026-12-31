@@ -86,6 +86,10 @@ h2 { font-size: 20px; letter-spacing: -.035em; margin: 0; }
 .settings-content { padding: 0 0 17px; }
 .settings-grid { gap: 13px; }
 .field-wide { grid-column: 1 / -1; }
+.model-input-group { display: flex; align-items: stretch; gap: 7px; }
+.model-input-group input { min-width: 0; flex: 1; }
+.button-model { flex: 0 0 auto; padding: 0 10px; border: 1px solid #d9e6dc; border-radius: 8px; background: #f6faf6; color: var(--green); font-size: 10px; }
+.button-model:hover:not(:disabled) { background: var(--green-soft); }
 .security-note { margin-top: 14px; border-radius: 8px; padding: 12px 13px; background: #f6f7f1; color: #626951; font-size: 11px; line-height: 1.7; }
 .security-note strong { color: #525c41; }
 .security-note p { margin: 4px 0 0; }

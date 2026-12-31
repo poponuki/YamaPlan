@@ -9,6 +9,9 @@ import {
   buildMapUrls,
   copyText,
   createHistoryEntry,
+  fetchAvailableModels,
+  getGeminiApiError,
+  normalizeModelName,
   parseArticles,
   readHistory,
   readSettings,
@@ -95,12 +98,59 @@ test("article response requires all three non-empty platform texts", () => {
 });
 
 test("settings validation rejects missing keys, unsafe model names, and invalid trip settings", () => {
-  const valid = { apiKey: "test-key", model: "gemini-2.5-flash", people: "3", fuelEfficiency: "15", fuelPrice: "175" };
+  const valid = { apiKey: "test-key", model: "gemini-current-model", people: "3", fuelEfficiency: "15", fuelPrice: "175" };
+  assert.equal(DEFAULT_SETTINGS.model, "");
   assert.equal(validateSettings(valid), null);
   assert.equal(validateSettings({ ...valid, apiKey: "" }).field, "apiKey");
+  assert.equal(validateSettings({ ...valid, model: "" }).field, "model");
   assert.equal(validateSettings({ ...valid, model: "gemini/test" }).field, "model");
+  assert.equal(validateSettings({ ...valid, model: "models/gemini-current-model" }), null);
   assert.equal(validateSettings({ ...valid, people: "0" }).field, null);
   assert.equal(validateSettings({ ...valid, fuelEfficiency: "NaN" }).field, null);
+  assert.equal(normalizeModelName(" models/gemini-current-model "), "gemini-current-model");
+});
+
+test("model discovery paginates, keeps generateContent IDs, and sends API keys only in headers", async () => {
+  const calls = [];
+  const pages = [
+    {
+      models: [
+        { name: "models/gemini-current-v1", baseModelId: "gemini-current", displayName: "<img>Current", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/embedding-current", baseModelId: "embedding-current", supportedGenerationMethods: ["embedContent"] },
+      ],
+      nextPageToken: "page-two",
+    },
+    {
+      models: [
+        { name: "models/gemini-current-v1", baseModelId: "gemini-current", displayName: "Duplicate", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-other", displayName: "Fallback model ID", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/not-a-safe-id", baseModelId: "models/../unsafe", supportedGenerationMethods: ["generateContent"] },
+      ],
+    },
+  ];
+  const models = await fetchAvailableModels("secret-key", async (url, options) => {
+    calls.push({ url: new URL(url), options });
+    return { ok: true, json: async () => pages[calls.length - 1] };
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url.searchParams.get("pageSize"), "1000");
+  assert.equal(calls[1].url.searchParams.get("pageToken"), "page-two");
+  for (const call of calls) {
+    assert.equal(call.url.searchParams.has("key"), false);
+    assert.equal(call.url.href.includes("secret-key"), false);
+    assert.equal(call.options.headers["x-goog-api-key"], "secret-key");
+  }
+  assert.deepEqual(models, [
+    { id: "gemini-current", displayName: "<img>Current" },
+    { id: "gemini-other", displayName: "Fallback model ID" },
+  ]);
+});
+
+test("model 404 guidance directs users to a fresh per-key model list without echoing secrets", () => {
+  const message = getGeminiApiError(404);
+  assert.match(message, /利用可能なモデルを取得/);
+  assert.match(message, /models\//);
+  assert.doesNotMatch(message, /secret-key|AIza/);
 });
 
 test("copy helper forwards the exact editable article to the clipboard", async () => {

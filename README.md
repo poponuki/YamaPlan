@@ -9,6 +9,12 @@
 3. Google AI Studio の無料枠利用を想定し、Google Cloud 側で Generative Language API のみに制限し、独自ドメインから使う場合はHTTPリファラー制限を設定してください。無料枠の条件・制限は変更されることがあります。請求先を紐づけないプロジェクトでの利用を検討し、現在のGoogleの案内を確認してください。
 4. 集合駅、山名、登山日を入力して生成します。出力は編集でき、各サービス向けに個別コピーできます。履歴はこのブラウザーの `localStorage` に最大30件保存されます。
 
+## Geminiモデルの選択
+
+モデル名を固定値で決め打ちしないため、初期状態では未選択です。APIキーを設定して「候補を取得」を押すと、Gemini API の `GET /v1beta/models` からそのキーで利用可能なモデル一覧を取得し、`generateContent` 対応モデルだけを候補に表示します。候補から選択するか、モデルIDを直接入力してください。APIのリソース名 `models/{model}` を入力した場合は `models/` を取り除いて生成APIに渡します。404 が返ったときは、モデルがそのキーで利用できない／生成に対応しない可能性があるため、最新候補を再取得してください。モデルの提供状況は変わります。
+
+Googleの現行案内では、`gemini-2.5-flash` は非推奨とされ、置き換えモデルが案内されています。新しい既定IDは埋め込まず、利用者のAPIキーから取得した現行一覧を使ってください。
+
 ## 非公開利用の設定
 
 本人限定の利用には、独自ドメインを Cloudflare Pages に割り当て、そのホスト名を Cloudflare Access で保護してください。Access のアプリケーション／ポリシーで本人の Google アカウント、または許可したメールアドレスへのワンタイムPIN（メールOTP）だけを許可し、未認証アクセスを拒否します。Pages の既定公開URLなど、保護していない別ホスト名が残らないように確認してください。Access の対象ホスト名とアプリのホスト名を一致させます。
@@ -34,3 +40,9 @@ node --test tests/core.test.mjs
 ```
 
 静的ホスティングまたはローカルHTTPサーバーで配信し、`/tests/browser-tests.html` を開くとブラウザーテストが実行されます。
+
+Gemini仕様の参考:
+- [ListModels API](https://ai.google.dev/api/models) — 利用可能なモデル、`baseModelId`、`supportedGenerationMethods`
+- [ListModels REST endpoint](https://ai.google.dev/api/models#v1beta.models.list) — `GET /v1beta/models`
+- [GenerateContent API](https://ai.google.dev/api/generate-content) — `POST /v1beta/models/{model}:generateContent`
+- [Gemini 2.5 Flash model status](https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash) — 非推奨モデルと移行案内

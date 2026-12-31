@@ -7,7 +7,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   people: "3",
   fuelEfficiency: "15",
   fuelPrice: "175",
-  model: "gemini-2.5-flash",
+  model: "",
   apiKey: "",
 });
 
@@ -101,7 +101,11 @@ export function validateSettings(settings) {
   if (!settings.apiKey) {
     return { field: "apiKey", message: "Gemini APIキーが未設定です。「車・Geminiの設定」からキーを入力してください。" };
   }
-  if (!/^[A-Za-z0-9._-]+$/.test(settings.model)) {
+  const model = normalizeModelName(settings.model);
+  if (!model) {
+    return { field: "model", message: "モデル名が未設定です。APIキーを設定して利用可能なモデルを取得し、このキーで使えるモデルを選択してください。" };
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(model)) {
     return { field: "model", message: "Geminiモデル名に使用できない文字が含まれています。" };
   }
   if (!Number.isInteger(Number(settings.people)) || Number(settings.people) < 1 ||
@@ -110,6 +114,86 @@ export function validateSettings(settings) {
     return { field: null, message: "人数・燃費・ガソリン単価を正しく入力してください。" };
   }
   return null;
+}
+
+export function normalizeModelName(value) {
+  const model = String(value ?? "").trim();
+  return model.startsWith("models/") ? model.slice("models/".length) : model;
+}
+
+export function getGeminiApiError(statusCode, operation = "generate") {
+  if (statusCode === 400) return "Gemini APIがリクエストを拒否しました (HTTP 400)。モデルの機能と入力内容を確認してください。";
+  if (statusCode === 401) return "Gemini APIの認証に失敗しました (HTTP 401)。APIキーが有効か、作成直後なら有効化を待って再試行してください。";
+  if (statusCode === 403) return "Gemini APIへのアクセスが拒否されました (HTTP 403)。APIキー、APIの有効化、キー制限を確認してください。";
+  if (statusCode === 404 && operation === "models") {
+    return "利用可能なモデル一覧を取得できません (HTTP 404)。APIキーがGemini API用か確認し、Google AI Studioの現行案内を確認してください。";
+  }
+  if (statusCode === 404) {
+    return "指定モデルが利用できないか、generateContentに対応していません (HTTP 404)。APIキーで「利用可能なモデルを取得」し、一覧にあるモデルIDを選択してください。手入力の場合は「models/」を付けず、モデルIDだけを入力してください。";
+  }
+  if (statusCode === 429) return "Gemini APIの利用上限に達しました (HTTP 429)。無料枠のクォータを確認して時間をおいて再試行してください。";
+  if (statusCode >= 500) return `Gemini APIで一時的な障害が発生しました (HTTP ${statusCode})。時間をおいて再試行してください。`;
+  return `Gemini APIリクエストに失敗しました (HTTP ${statusCode})。設定とネットワークを確認してください。`;
+}
+
+export function parseAvailableModels(payload) {
+  if (!payload || !Array.isArray(payload.models)) {
+    throw new TypeError("Geminiのモデル一覧を読み取れませんでした。");
+  }
+  const seen = new Set();
+  const models = [];
+  for (const model of payload.models) {
+    if (!Array.isArray(model?.supportedGenerationMethods) ||
+        !model.supportedGenerationMethods.includes("generateContent")) continue;
+    const id = normalizeModelName(model.baseModelId || model.name);
+    if (!/^[A-Za-z0-9._-]+$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ id, displayName: String(model.displayName || id) });
+  }
+  return models;
+}
+
+export async function fetchAvailableModels(apiKey, fetcher = fetch) {
+  if (!apiKey) throw new Error("Gemini APIキーが未設定です。「利用可能なモデルを取得」する前にキーを入力してください。");
+
+  const models = [];
+  const seenIds = new Set();
+  const seenPageTokens = new Set();
+  let pageToken = "";
+  do {
+    const endpoint = new URL("https://generativelanguage.googleapis.com/v1beta/models");
+    endpoint.searchParams.set("pageSize", "1000");
+    if (pageToken) endpoint.searchParams.set("pageToken", pageToken);
+
+    let response;
+    try {
+      response = await fetcher(endpoint, {
+        headers: { "x-goog-api-key": apiKey },
+      });
+    } catch {
+      throw new Error("Gemini APIに接続できません。ネットワークや通信制限を確認してください。");
+    }
+    if (!response.ok) throw new Error(getGeminiApiError(response.status, "models"));
+
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error("Gemini APIのモデル一覧を読み取れませんでした。時間をおいて再試行してください。");
+    }
+    for (const model of parseAvailableModels(payload)) {
+      if (seenIds.has(model.id)) continue;
+      seenIds.add(model.id);
+      models.push(model);
+    }
+    pageToken = typeof payload.nextPageToken === "string" ? payload.nextPageToken : "";
+    if (pageToken && seenPageTokens.has(pageToken)) {
+      throw new Error("Gemini APIのモデル一覧ページが重複しています。時間をおいて再試行してください。");
+    }
+    if (pageToken) seenPageTokens.add(pageToken);
+  } while (pageToken);
+
+  return models;
 }
 
 export async function copyText(text, clipboard) {

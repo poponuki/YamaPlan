@@ -95,6 +95,36 @@ async function runCoreTests() {
     assert(core.validateSettings({ ...valid, people: "0" }), "zero participant count was accepted");
     assert(core.validateSettings({ ...valid, fuelEfficiency: "NaN" }), "invalid fuel efficiency was accepted");
     assert(core.validateSettings({ ...valid, fuelPrice: "0" }), "invalid fuel price was accepted");
+    equal(core.DEFAULT_SETTINGS.model, "", "default must not pin a stale model");
+    equal(core.normalizeModelName("models/gemini-current"), "gemini-current", "API resource name normalization");
+    assert(core.getGeminiApiError(404).includes("利用可能なモデルを取得"), "404 did not guide users to refresh models");
+  });
+
+  await test("per-key model discovery paginates and exposes only generateContent model IDs", async () => {
+    const urls = [];
+    const models = await core.fetchAvailableModels("test-secret", async (url, init) => {
+      urls.push({ url: new URL(url), init });
+      return {
+        ok: true,
+        json: async () => urls.length === 1
+          ? {
+            models: [
+              { name: "models/gemini-model-v1", baseModelId: "gemini-model", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/embed-model", baseModelId: "embed-model", supportedGenerationMethods: ["embedContent"] },
+            ],
+            nextPageToken: "next-page",
+          }
+          : { models: [{ name: "models/gemini-next", supportedGenerationMethods: ["generateContent"] }] },
+      };
+    });
+    equal(urls.length, 2, "model list page count");
+    equal(urls[1].url.searchParams.get("pageToken"), "next-page", "model list pagination token");
+    for (const request of urls) {
+      equal(request.url.searchParams.has("key"), false, "API key query parameter");
+      assert(!request.url.href.includes("test-secret"), "API key leaked into model list URL");
+      equal(request.init.headers["x-goog-api-key"], "test-secret", "model list API key header");
+    }
+    equal(models.map(({ id }) => id).join(","), "gemini-model,gemini-next", "filtered model IDs");
   });
 
   await test("Google Maps URL construction and unsafe URL rejection", () => {
@@ -240,6 +270,48 @@ async function runApplicationTests() {
       equal(fetchCalls, 0, "request sent with invalid model");
     });
 
+    await test("current model discovery uses the saved API key and flags retired saved IDs", async () => {
+      const requests = [];
+      win.fetch = async (url, init) => {
+        requests.push({ url: new URL(url), init });
+        return {
+          ok: true,
+          json: async () => ({
+            models: [
+              { name: "models/gemini-3.8-flash", baseModelId: "gemini-3.8-flash", displayName: "Gemini Flash", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/embedding-001", baseModelId: "embedding-001", displayName: "Embedding", supportedGenerationMethods: ["embedContent"] },
+            ],
+          }),
+        };
+      };
+      doc.getElementById("api-key").value = "test-secret";
+      doc.getElementById("api-key").dispatchEvent(new win.Event("change", { bubbles: true }));
+      doc.getElementById("model").value = "gemini-2.5-flash";
+      doc.getElementById("load-models").click();
+      await waitFor(() => doc.querySelector("#model-candidates option"), "dynamic model suggestions");
+      equal(requests.length, 1, "model discovery requests");
+      equal(requests[0].url.pathname, "/v1beta/models", "ListModels endpoint");
+      equal(requests[0].url.searchParams.has("key"), false, "model API key URL parameter");
+      equal(requests[0].init.headers["x-goog-api-key"], "test-secret", "model API key header");
+      equal([...doc.querySelectorAll("#model-candidates option")].length, 1, "only generateContent model offered");
+      equal(doc.querySelector("#model-candidates option").value, "gemini-3.8-flash", "canonical base model ID");
+      assert(doc.getElementById("app-status").textContent.includes("一覧に"), "unavailable legacy model was not flagged");
+      doc.getElementById("model").value = "models/gemini-3.8-flash";
+      doc.getElementById("model").dispatchEvent(new win.Event("change", { bubbles: true }));
+      equal(doc.getElementById("model").value, "gemini-3.8-flash", "resource name normalized to model ID");
+    });
+
+    await test("legacy-model HTTP 404 reproduces the failure and guides a live-list refresh", async () => {
+      win.fetch = async () => ({ ok: false, status: 404 });
+      doc.getElementById("model").value = "gemini-2.5-flash";
+      doc.getElementById("generate-button").click();
+      await waitFor(() => doc.getElementById("app-status").textContent.includes("HTTP 404"), "model not found error");
+      const message = doc.getElementById("app-status").textContent;
+      assert(message.includes("利用可能なモデルを取得"), "404 did not direct user to dynamic model list");
+      assert(message.includes("models/"), "404 did not explain bare model ID format");
+      assert(!message.includes("test-secret"), "404 message leaked API key");
+    });
+
     await test("generation redacts keys, adds suffix, stores safe history, and copies edited text", async () => {
       const requests = [];
       win.fetch = async (url, init) => {
@@ -257,12 +329,13 @@ async function runApplicationTests() {
           }),
         };
       };
-      doc.getElementById("model").value = "gemini-2.5-flash";
+      doc.getElementById("model").value = "models/gemini-3.8-flash";
       doc.getElementById("api-key").value = "test-secret";
       doc.getElementById("generate-button").click();
       await waitFor(() => doc.getElementById("app-status").textContent.includes("履歴に保存"), "successful generation");
       equal(fetchCalls, 1, "Gemini request count");
       equal(new URL(requests[0].url).searchParams.has("key"), false, "API key URL parameter");
+      equal(new URL(requests[0].url).pathname, "/v1beta/models/gemini-3.8-flash:generateContent", "model endpoint uses bare canonical model ID");
       equal(requests[0].headers["x-goog-api-key"], "test-secret", "API key request header");
       assert(!requests[0].url.includes("test-secret"), "API key leaked into request URL");
       assert(!requests[0].body.includes("test-secret"), "API key leaked into request body/prompt");
@@ -318,8 +391,8 @@ async function runApplicationTests() {
     await test("PWA service worker registers on a secure local origin", async () => {
       assert("serviceWorker" in win.navigator, "Service Worker API unavailable");
       await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
-      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v1"), "offline app shell cache");
-      const cache = await caches.open("yamaplan-static-v1");
+      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v2"), "offline app shell cache");
+      const cache = await caches.open("yamaplan-static-v2");
       for (const asset of ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"]) {
         assert(await cache.match(new URL(asset, win.location.href)), `offline asset missing: ${asset}`);
       }

@@ -7,6 +7,9 @@ import {
   buildMapUrls,
   copyText,
   createHistoryEntry,
+  fetchAvailableModels,
+  getGeminiApiError,
+  normalizeModelName,
   parseArticles,
   readHistory,
   readSettings,
@@ -54,7 +57,10 @@ function showHistoryError(message = "") {
 
 function currentSettings() {
   return Object.fromEntries(
-    Object.entries(inputFields).map(([key, field]) => [key, field.value.trim()]),
+    Object.entries(inputFields).map(([key, field]) => [
+      key,
+      key === "model" ? normalizeModelName(field.value) : field.value.trim(),
+    ]),
   );
 }
 
@@ -66,7 +72,9 @@ function fillSettings(settings) {
 
 function persistSettings() {
   try {
-    writeSettings(storage, currentSettings());
+    const settings = currentSettings();
+    inputFields.model.value = settings.model;
+    writeSettings(storage, settings);
   } catch {
     showStatus("設定をこの端末に保存できませんでした。ブラウザーのサイトデータ設定を確認してください。", "error");
   }
@@ -161,17 +169,9 @@ function makePrompt(inputs) {
 ${supplied}`;
 }
 
-function getApiError(statusCode) {
-  if (statusCode === 400) return "Gemini APIがリクエストを拒否しました (HTTP 400)。モデル名と入力内容を確認してください。";
-  if (statusCode === 403) return "Gemini APIへのアクセスが拒否されました (HTTP 403)。APIキー、APIの有効化、キー制限を確認してください。";
-  if (statusCode === 404) return "指定したGeminiモデルが見つかりません (HTTP 404)。利用可能なモデル名を確認してください。";
-  if (statusCode === 429) return "Gemini APIの利用上限に達しました (HTTP 429)。無料枠のクォータを確認して時間をおいて再試行してください。";
-  if (statusCode >= 500) return `Gemini APIで一時的な障害が発生しました (HTTP ${statusCode})。時間をおいて再試行してください。`;
-  return `Gemini APIリクエストに失敗しました (HTTP ${statusCode})。設定とネットワークを確認してください。`;
-}
-
 async function generateArticles(settings, inputs) {
-  const endpoint = new URL(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent`);
+  const model = normalizeModelName(settings.model);
+  const endpoint = new URL(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`);
   let response;
   try {
     response = await fetch(endpoint, {
@@ -200,7 +200,7 @@ async function generateArticles(settings, inputs) {
   } catch {
     throw new Error("Gemini APIに接続できません。ネットワークや通信制限を確認してください。");
   }
-  if (!response.ok) throw new Error(getApiError(response.status));
+  if (!response.ok) throw new Error(getGeminiApiError(response.status));
   let result;
   try {
     result = await response.json();
@@ -224,6 +224,46 @@ async function generateArticles(settings, inputs) {
       appendVerificationNote(redactSecret(text, settings.apiKey)),
     ]),
   );
+}
+
+async function loadModels() {
+  const button = $("load-models");
+  const apiKey = inputFields.apiKey.value.trim();
+  if (!apiKey) {
+    showStatus("Gemini APIキーを入力してから、利用可能なモデルを取得してください。", "error");
+    inputFields.apiKey.focus();
+    return;
+  }
+
+  button.disabled = true;
+  button.textContent = "取得中…";
+  try {
+    const models = await fetchAvailableModels(apiKey);
+    const candidates = $("model-candidates");
+    candidates.replaceChildren();
+    for (const model of models) {
+      const option = document.createElement("option");
+      option.value = model.id;
+      option.label = model.displayName;
+      candidates.append(option);
+    }
+
+    if (models.length === 0) {
+      showStatus("このAPIキーでgenerateContentに対応するモデルが見つかりません。APIキーとGenerative Language APIの有効化を確認してください。", "error");
+      return;
+    }
+    const currentModel = normalizeModelName(inputFields.model.value);
+    if (currentModel && !models.some((model) => model.id === currentModel)) {
+      showStatus(`このAPIキーの利用可能一覧に「${currentModel}」はありません。候補から選び直してください。`, "warning");
+      return;
+    }
+    showStatus(`このAPIキーでgenerateContentに対応するモデルを${models.length}件取得しました。候補からモデルIDを選択してください。`);
+  } catch (error) {
+    showStatus(error.message || "利用可能なモデルを取得できませんでした。APIキーとネットワークを確認してください。", "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "候補を取得";
+  }
 }
 
 function renderResults(articles, urls) {
@@ -349,6 +389,7 @@ function initialize() {
     if (field.type === "text" || field.type === "password") field.addEventListener("blur", persistSettings);
   }
   $("plan-form").addEventListener("submit", onSubmit);
+  $("load-models").addEventListener("click", loadModels);
   historyList.addEventListener("click", onHistoryClick);
   clearHistoryButton.addEventListener("click", onClearHistory);
   document.querySelectorAll("[data-copy-target]").forEach((button) => {
