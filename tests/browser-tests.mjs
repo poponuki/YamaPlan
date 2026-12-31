@@ -301,7 +301,7 @@ async function runApplicationTests() {
       equal(doc.getElementById("model").value, "gemini-3.5-flash-lite", "resource name normalized to model ID");
     });
 
-    await test("legacy-model 404 safely offers a listed successor and removes the failed candidate", async () => {
+    await test("legacy-model 404 then candidate refresh keeps the successor action available", async () => {
       const errorPayload = {
         error: {
           message: "This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite. test-secret must not be displayed.",
@@ -329,8 +329,31 @@ async function runApplicationTests() {
       assert(!message.includes("Sensitive detail"), "raw API error message was displayed");
       equal([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-2.5-flash-lite"), false, "failed legacy candidate remained selectable");
       assert([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-3.5-flash-lite"), "listed successor candidate was lost");
+
+      let refreshRequests = 0;
+      win.fetch = async (url, init) => {
+        refreshRequests += 1;
+        equal(new URL(url).pathname, "/v1beta/models", "candidate refresh endpoint");
+        equal(init.headers["x-goog-api-key"], "test-secret", "candidate refresh uses the configured key");
+        return {
+          ok: true,
+          json: async () => ({
+            models: [
+              { name: "models/gemini-2.5-flash-lite", baseModelId: "gemini-2.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-3.5-flash-lite", baseModelId: "gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
+            ],
+          }),
+        };
+      };
+      doc.getElementById("load-models").click();
+      await waitFor(() => doc.getElementById("app-status").textContent.includes("候補から選び直"), "retired model refresh warning");
+      equal(refreshRequests, 1, "candidate list refresh count");
+      equal(doc.getElementById("model").value, "gemini-2.5-flash-lite", "old model text should remain until the user chooses");
+      assert(doc.getElementById("model-recommendation").textContent.includes("gemini-3.5-flash-lite"), "successor recommendation disappeared after refresh");
+      equal([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-2.5-flash-lite"), false, "retired model returned to the refreshed candidates");
+      assert([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-3.5-flash-lite"), "successor missing after refresh");
       const selectButton = doc.querySelector("#model-recommendation button");
-      assert(selectButton, "listed successor did not get an explicit select action");
+      assert(selectButton, "listed successor did not get an explicit select action after refresh");
       selectButton.click();
       equal(doc.getElementById("model").value, "gemini-3.5-flash-lite", "successor model selection");
       equal(requestCount, 1, "selecting successor unexpectedly generated another request");
@@ -436,8 +459,8 @@ async function runApplicationTests() {
     await test("PWA service worker registers on a secure local origin", async () => {
       assert("serviceWorker" in win.navigator, "Service Worker API unavailable");
       await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
-      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v3"), "offline app shell cache");
-      const cache = await caches.open("yamaplan-static-v3");
+      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v4"), "offline app shell cache");
+      const cache = await caches.open("yamaplan-static-v4");
       const assets = ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
       await waitFor(async () => {
         const cached = await Promise.all(assets.map((asset) => cache.match(new URL(asset, win.location.href))));
