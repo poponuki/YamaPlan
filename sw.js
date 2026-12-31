@@ -1,4 +1,4 @@
-const CACHE_NAME = "yamaplan-static-v7";
+const CACHE_NAME = "yamaplan-static-v9";
 const APP_SHELL = [
   "./",
   "./index.html",

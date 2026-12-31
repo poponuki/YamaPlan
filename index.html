@@ -58,6 +58,38 @@
               </label>
             </div>
 
+            <div class="place-grid">
+              <div class="field">
+                <span id="mountain-candidate-label">山の場所を特定 <span class="required-mark" aria-hidden="true">*</span></span>
+                <button id="find-mountain-candidates" class="button button-model" type="button">同名の山候補を取得</button>
+                <select id="mountain-candidate" class="model-candidate" aria-labelledby="mountain-candidate-label" disabled>
+                  <option value="">山名を入力して候補を取得してください</option>
+                </select>
+                <small class="field-help">候補の地域・都道府県・標高はGeminiによる推定です。場所を必ず選び、公式情報で確認してください。</small>
+              </div>
+              <div class="field">
+                <span id="trailhead-candidate-label">登山口 <span class="required-mark" aria-hidden="true">*</span></span>
+                <button id="find-trailhead-candidates" class="button button-model" type="button" disabled>登山口候補を取得</button>
+                <select id="trailhead-candidate" class="model-candidate" aria-labelledby="trailhead-candidate-label" disabled>
+                  <option value="">先に山の候補を選択してください</option>
+                </select>
+                <small class="field-help">登山口・駐車場候補も推定です。選択後に最新の公式情報で確認してください。</small>
+              </div>
+              <p id="place-candidate-status" class="place-candidate-status field-wide" role="status" aria-live="polite"></p>
+            </div>
+
+            <div class="field-grid reference-grid">
+              <label class="field">
+                <span>参考YAMAP活動日記URL <small>任意</small></span>
+                <input id="yamap-journal-url" name="yamapJournalUrl" type="text" inputmode="url" maxlength="2000" placeholder="https://yamap.com/...">
+              </label>
+              <label class="field">
+                <span>参考モデルコースURL <small>任意</small></span>
+                <input id="course-url" name="courseUrl" type="text" inputmode="url" maxlength="2000" placeholder="https://...">
+              </label>
+              <p class="field-help field-wide">URL先のページは取得・確認しません。入力したURLを参考リンクとして記事に付記します。</p>
+            </div>
+
             <details class="settings">
               <summary>
                 <span>車・Geminiの設定</span>

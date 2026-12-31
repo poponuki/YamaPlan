@@ -47,7 +47,7 @@ export function writeHistory(storage, history) {
   );
 }
 
-export function createHistoryEntry({ id, createdAt, inputs, articles, routeUrl, parkingUrl }) {
+export function createHistoryEntry({ id, createdAt, inputs, articles, routeUrl, parkingUrl, apiKey = "" }) {
   return {
     id,
     createdAt,
@@ -59,6 +59,10 @@ export function createHistoryEntry({ id, createdAt, inputs, articles, routeUrl, 
       fuelEfficiency: String(inputs.fuelEfficiency),
       fuelPrice: String(inputs.fuelPrice),
       model: String(inputs.model),
+      selectedMountain: normalizeMountainSelection(inputs.selectedMountain, apiKey),
+      selectedTrailhead: normalizeTrailheadSelection(inputs.selectedTrailhead, apiKey),
+      yamapJournalUrl: validateReferenceUrl(inputs.yamapJournalUrl, "yamapJournalUrl", apiKey) ? "" : String(inputs.yamapJournalUrl ?? "").trim(),
+      courseUrl: validateReferenceUrl(inputs.courseUrl, "courseUrl", apiKey) ? "" : String(inputs.courseUrl ?? "").trim(),
     },
     articles: {
       yamap: String(articles.yamap),
@@ -70,8 +74,125 @@ export function createHistoryEntry({ id, createdAt, inputs, articles, routeUrl, 
   };
 }
 
-export function buildMapUrls(station, mountain) {
-  const destination = `${mountain} 登山口 駐車場`;
+export function normalizeMountainSelection(value, secret = "") {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const candidate = {
+    id: normalizedCandidateText(value.id, 80),
+    name: normalizedCandidateText(value.name, 120),
+    prefecture: normalizedCandidateText(value.prefecture, 120),
+    region: normalizedCandidateText(value.region, 120),
+    elevation: normalizedCandidateText(value.elevation, 80),
+    distinguishingInfo: normalizedCandidateText(value.distinguishingInfo, 300),
+  };
+  return candidate.id && candidate.name && candidate.prefecture && candidate.region &&
+    candidate.elevation && candidate.distinguishingInfo && !containsSecret(candidate, secret) ? candidate : null;
+}
+
+export function normalizeTrailheadSelection(value, secret = "") {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const candidate = {
+    id: normalizedCandidateText(value.id, 80),
+    mountainKey: normalizedCandidateText(value.mountainKey, 500),
+    name: normalizedCandidateText(value.name, 120),
+    location: normalizedCandidateText(value.location, 160),
+    parkingInfo: normalizedCandidateText(value.parkingInfo, 240),
+    distinguishingInfo: normalizedCandidateText(value.distinguishingInfo, 300),
+  };
+  return candidate.id && candidate.mountainKey && candidate.name && candidate.location && candidate.parkingInfo &&
+    candidate.distinguishingInfo && !containsSecret(candidate, secret) ? candidate : null;
+}
+
+function containsSecret(record, secret) {
+  return Boolean(secret) && Object.values(record).some((value) => typeof value === "string" && value.includes(secret));
+}
+
+export function mountainSelectionKey(value) {
+  const mountain = normalizeMountainSelection(value);
+  return mountain
+    ? JSON.stringify([mountain.name, mountain.prefecture, mountain.region, mountain.elevation, mountain.distinguishingInfo])
+    : "";
+}
+
+function normalizedCandidateText(value, maxLength) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
+
+export function parseMountainCandidates(payload, secret = "") {
+  if (!payload || !Array.isArray(payload.mountains)) {
+    throw new TypeError("山の候補一覧を読み取れませんでした。");
+  }
+  const candidates = payload.mountains.slice(0, 8).map((candidate, index) =>
+    normalizeMountainSelection({
+      ...candidate,
+      id: `mountain-${index + 1}`,
+    }, secret),
+  ).filter(Boolean);
+  if (candidates.length === 0) throw new TypeError("山の候補を特定できませんでした。山名を変えて再試行してください。");
+  return candidates;
+}
+
+export function parseTrailheadCandidates(payload, mountain, secret = "") {
+  if (!payload || !Array.isArray(payload.trailheads)) {
+    throw new TypeError("登山口候補一覧を読み取れませんでした。");
+  }
+  const mountainKey = mountainSelectionKey(mountain);
+  if (!mountainKey) throw new TypeError("先に場所を特定した山を選択してください。");
+  const candidates = payload.trailheads.slice(0, 12).map((candidate, index) =>
+    normalizeTrailheadSelection({
+      ...candidate,
+      id: `trailhead-${index + 1}`,
+      mountainKey,
+    }, secret),
+  ).filter(Boolean);
+  if (candidates.length === 0) throw new TypeError("登山口候補を特定できませんでした。山の情報を確認して再試行してください。");
+  return candidates;
+}
+
+export function validateReferenceUrl(value, field, secret = "") {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  if (secret && raw.includes(secret)) {
+    return { field, message: "参考URLにAPIキーが含まれています。APIキーを取り除いてください。" };
+  }
+  if (raw.length > 2000) return { field, message: "参考URLは2000文字以内で入力してください。" };
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { field, message: "参考URLを正しい形式で入力してください。" };
+  }
+  if (url.protocol !== "https:") {
+    return { field, message: "参考URLにはHTTPSのリンクを入力してください。" };
+  }
+  if (field === "yamapJournalUrl" &&
+      url.hostname !== "yamap.com" && !url.hostname.endsWith(".yamap.com")) {
+    return { field, message: "YAMAP活動日記URLには yamap.com のリンクを入力してください。" };
+  }
+  return null;
+}
+
+export function appendReferenceLinks(text, references = {}, secret = "") {
+  const links = [];
+  const yamapUrl = String(references.yamapJournalUrl ?? "").trim();
+  const courseUrl = String(references.courseUrl ?? "").trim();
+  if (!validateReferenceUrl(yamapUrl, "yamapJournalUrl", secret)) links.push(`参考YAMAP活動日記: ${yamapUrl}`);
+  if (!validateReferenceUrl(courseUrl, "courseUrl", secret)) links.push(`参考モデルコース: ${courseUrl}`);
+  return links.length ? `${String(text).trim()}\n\n${links.join("\n")}` : String(text);
+}
+
+export function buildMapUrls(station, mountain, trailhead) {
+  const selectedMountain = normalizeMountainSelection(mountain);
+  const selectedTrailhead = normalizeTrailheadSelection(trailhead);
+  const destination = selectedMountain && selectedTrailhead
+    ? [
+      selectedTrailhead.name,
+      selectedTrailhead.location,
+      selectedMountain.name,
+      selectedMountain.prefecture,
+      selectedMountain.region,
+      "登山口 駐車場",
+    ].filter(Boolean).join(" ")
+    : `${typeof mountain === "string" ? mountain : selectedMountain?.name ?? ""} 登山口 駐車場`;
   const route = new URL("https://www.google.com/maps/dir/");
   route.search = new URLSearchParams({
     api: "1",
@@ -143,6 +264,11 @@ export function getGeminiApiError(statusCode, operation = "generate") {
   if (statusCode === 429) return "Gemini APIの利用上限に達しました (HTTP 429)。無料枠のクォータを確認して時間をおいて再試行してください。";
   if (statusCode >= 500) return `Gemini APIで一時的な障害が発生しました (HTTP ${statusCode})。時間をおいて再試行してください。`;
   return `Gemini APIリクエストに失敗しました (HTTP ${statusCode})。設定とネットワークを確認してください。`;
+}
+
+export function validatePlanReferences(references, secret = "") {
+  return validateReferenceUrl(references.yamapJournalUrl, "yamapJournalUrl", secret) ??
+    validateReferenceUrl(references.courseUrl, "courseUrl", secret);
 }
 
 export function parseAvailableModels(payload) {

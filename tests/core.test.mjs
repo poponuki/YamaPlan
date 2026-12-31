@@ -5,6 +5,7 @@ import {
   HISTORY_KEY,
   HISTORY_LIMIT,
   SETTINGS_KEY,
+  appendReferenceLinks,
   appendVerificationNote,
   buildMapUrls,
   copyText,
@@ -13,13 +14,19 @@ import {
   fetchAvailableModels,
   getGeminiApiError,
   normalizeModelName,
+  normalizeMountainSelection,
+  normalizeTrailheadSelection,
+  mountainSelectionKey,
   parseArticles,
+  parseMountainCandidates,
+  parseTrailheadCandidates,
   placeSectionMarkersOnNewLines,
   readHistory,
   readSettings,
   redactSecret,
   safeMapUrl,
   validateSettings,
+  validatePlanReferences,
   writeHistory,
   writeSettings,
 } from "../core.mjs";
@@ -79,6 +86,76 @@ test("map URLs encode station and parking search terms", () => {
   assert.equal(route.searchParams.get("destination"), "大菩薩嶺 登山口 駐車場");
   assert.equal(route.searchParams.get("travelmode"), "driving");
   assert.equal(parking.searchParams.get("query"), "大菩薩嶺 登山口 駐車場");
+});
+
+test("selected mountain and trailhead are preserved in map search URLs", () => {
+  const mountain = { id: "mountain-1", name: "金峰山", prefecture: "山梨県", region: "甲信", elevation: "2,599m", distinguishingInfo: "Mock candidate" };
+  const trailhead = {
+    id: "trailhead-2",
+    mountainKey: mountainSelectionKey(mountain),
+    name: "大弛峠",
+    location: "山梨県側",
+    parkingInfo: "要確認",
+    distinguishingInfo: "Mock trailhead",
+  };
+  const urls = buildMapUrls("新宿駅", mountain, trailhead);
+  const route = new URL(urls.routeUrl);
+  const parking = new URL(urls.parkingUrl);
+  assert.match(route.searchParams.get("destination"), /大弛峠/);
+  assert.match(route.searchParams.get("destination"), /山梨県/);
+  assert.equal(parking.searchParams.get("query"), route.searchParams.get("destination"));
+});
+
+test("candidate parsers whitelist candidate fields and reject empty results", () => {
+  const mountains = parseMountainCandidates({
+    mountains: [{ name: "金峰山", prefecture: "山梨県・長野県", region: "甲信", elevation: "2,599m", distinguishingInfo: "稜線の候補", ignored: "discard" }],
+  });
+  assert.deepEqual(mountains, [{
+    id: "mountain-1",
+    name: "金峰山",
+    prefecture: "山梨県・長野県",
+    region: "甲信",
+    elevation: "2,599m",
+    distinguishingInfo: "稜線の候補",
+  }]);
+  assert.equal("ignored" in mountains[0], false);
+  const trailheads = parseTrailheadCandidates({
+    trailheads: [{ name: "登山口A", location: "地域A", parkingInfo: "不明", distinguishingInfo: "候補", apiKey: "test-secret" }],
+  }, mountains[0]);
+  assert.equal(trailheads[0].id, "trailhead-1");
+  assert.equal("apiKey" in trailheads[0], false);
+  assert.equal(trailheads[0].mountainKey, mountainSelectionKey(mountains[0]));
+  assert.equal(parseMountainCandidates({
+    mountains: [
+      { name: "安全な候補", prefecture: "県", region: "地域", elevation: "不明", distinguishingInfo: "通常候補" },
+      { name: "漏えい候補", prefecture: "県", region: "地域", elevation: "不明", distinguishingInfo: "test-secret" },
+    ],
+  }, "test-secret").length, 1);
+  assert.equal(parseTrailheadCandidates({
+    trailheads: [
+      { name: "安全な登山口", location: "地域", parkingInfo: "不明", distinguishingInfo: "通常候補" },
+      { name: "漏えい登山口", location: "地域", parkingInfo: "不明", distinguishingInfo: "test-secret" },
+    ],
+  }, mountains[0], "test-secret").length, 1);
+  assert.equal(normalizeMountainSelection({ name: "only name" }), null);
+  assert.equal(normalizeTrailheadSelection({ name: "only name" }), null);
+  assert.throws(() => parseMountainCandidates({ mountains: [] }), /特定できませんでした/);
+  assert.throws(() => parseTrailheadCandidates({ trailheads: [] }, mountains[0]), /特定できませんでした/);
+});
+
+test("optional reference URLs require HTTPS and YAMAP activities use yamap.com", () => {
+  assert.equal(validatePlanReferences({ yamapJournalUrl: "", courseUrl: "" }), null);
+  assert.equal(validatePlanReferences({ yamapJournalUrl: "https://yamap.com/activities/123", courseUrl: "https://example.com/course" }), null);
+  assert.equal(validatePlanReferences({ yamapJournalUrl: "https://yamap.com.attacker.test/activities/123", courseUrl: "" }).field, "yamapJournalUrl");
+  assert.equal(validatePlanReferences({ yamapJournalUrl: "http://yamap.com/activities/123", courseUrl: "" }).field, "yamapJournalUrl");
+  assert.equal(validatePlanReferences({ yamapJournalUrl: "", courseUrl: "javascript:alert(1)" }).field, "courseUrl");
+  assert.equal(validatePlanReferences({ yamapJournalUrl: "https://yamap.com/activities/test-secret", courseUrl: "" }, "test-secret").field, "yamapJournalUrl");
+  assert.equal(
+    appendReferenceLinks("募集文", { yamapJournalUrl: "https://yamap.com/activities/123", courseUrl: "https://example.com/course" }),
+    "募集文\n\n参考YAMAP活動日記: https://yamap.com/activities/123\n参考モデルコース: https://example.com/course",
+  );
+  assert.equal(appendReferenceLinks("募集文", { yamapJournalUrl: "javascript:alert(1)" }), "募集文");
+  assert.equal(appendReferenceLinks("募集文", { courseUrl: "https://example.com/?key=test-secret" }, "test-secret"), "募集文");
 });
 
 test("restored links reject non-Google Maps URL schemes and hosts", () => {

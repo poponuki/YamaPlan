@@ -54,6 +54,32 @@ function candidateModelIds(doc) {
     .filter(Boolean);
 }
 
+function candidateIds(doc, selector) {
+  return [...doc.querySelectorAll(`${selector} option`)]
+    .map((option) => option.value)
+    .filter(Boolean);
+}
+
+async function selectMockPlace(doc, win, mountainName) {
+  doc.getElementById("mountain").value = mountainName;
+  doc.getElementById("mountain").dispatchEvent(new win.Event("input", { bubbles: true }));
+  win.fetch = async (_url, init) => {
+    const prompt = JSON.parse(init.body).contents[0].parts[0].text;
+    const payload = prompt.includes("選択された山")
+      ? { trailheads: [{ name: "テスト登山口", location: "テスト地域", parkingInfo: "未確認", distinguishingInfo: "テスト候補" }] }
+      : { mountains: [{ name: mountainName, prefecture: "テスト県", region: "テスト地域", elevation: "不明", distinguishingInfo: "テスト候補" }] };
+    return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] }) };
+  };
+  doc.getElementById("find-mountain-candidates").click();
+  await waitFor(() => candidateIds(doc, "#mountain-candidate").length === 1, "mock mountain candidate");
+  doc.getElementById("mountain-candidate").value = "mountain-1";
+  doc.getElementById("mountain-candidate").dispatchEvent(new win.Event("change", { bubbles: true }));
+  doc.getElementById("find-trailhead-candidates").click();
+  await waitFor(() => candidateIds(doc, "#trailhead-candidate").length === 1, "mock trailhead candidate");
+  doc.getElementById("trailhead-candidate").value = "trailhead-1";
+  doc.getElementById("trailhead-candidate").dispatchEvent(new win.Event("change", { bubbles: true }));
+}
+
 async function runCoreTests() {
   await test("settings defaults and localStorage persistence", () => {
     const storage = memoryStorage();
@@ -65,10 +91,24 @@ async function runCoreTests() {
 
   await test("history whitelist excludes API keys and limit is 30", () => {
     const storage = memoryStorage();
+    const savedMountain = { id: "mountain-1", name: "金峰山", prefecture: "山梨県", region: "甲信", elevation: "2,599m", distinguishingInfo: "Mock" };
     const entry = core.createHistoryEntry({
       id: "history-one",
       createdAt: new Date().toISOString(),
-      inputs: { station: "新宿駅", mountain: "大菩薩嶺", date: "2027-01-15", people: 3, fuelEfficiency: 15, fuelPrice: 175, model: "gemini-2.5-flash", apiKey: "test-secret" },
+      inputs: {
+        station: "新宿駅",
+        mountain: "金峰山",
+        date: "2027-01-15",
+        people: 3,
+        fuelEfficiency: 15,
+        fuelPrice: 175,
+        model: "gemini-2.5-flash",
+        selectedMountain: savedMountain,
+        selectedTrailhead: { id: "trailhead-2", mountainKey: core.mountainSelectionKey(savedMountain), name: "登山口B", location: "地域B", parkingInfo: "要確認", distinguishingInfo: "Mock" },
+        yamapJournalUrl: "https://yamap.com/activities/12345",
+        courseUrl: "https://example.test/course/567",
+        apiKey: "test-secret",
+      },
       articles: { yamap: "A", line: "B", yamarii: "C" },
       routeUrl: "https://www.google.com/maps/dir/",
       parkingUrl: "https://www.google.com/maps/search/",
@@ -76,6 +116,20 @@ async function runCoreTests() {
     });
     assert(!JSON.stringify(entry).includes("test-secret"), "history entry contains a secret");
     equal("apiKey" in entry.inputs, false, "history input key exclusion");
+    equal(entry.inputs.selectedMountain.name, "金峰山", "selected mountain history");
+    equal(entry.inputs.selectedTrailhead.name, "登山口B", "selected trailhead history");
+    equal(entry.inputs.yamapJournalUrl, "https://yamap.com/activities/12345", "YAMAP URL history");
+    equal(entry.inputs.courseUrl, "https://example.test/course/567", "course URL history");
+    const secretLinkEntry = core.createHistoryEntry({
+      id: "history-secret-link",
+      createdAt: new Date().toISOString(),
+      inputs: { station: "駅", mountain: "山", date: "2027-01-15", people: 3, fuelEfficiency: 15, fuelPrice: 175, model: "model", yamapJournalUrl: "https://yamap.com/activities/test-secret" },
+      articles: { yamap: "A", line: "B", yamarii: "C" },
+      routeUrl: "https://www.google.com/maps/dir/",
+      parkingUrl: "https://www.google.com/maps/search/",
+      apiKey: "test-secret",
+    });
+    equal(secretLinkEntry.inputs.yamapJournalUrl, "", "secret-bearing URL retained in history");
     core.writeHistory(storage, [...Array.from({ length: 35 }, (_, i) => ({ id: String(i), apiKey: "test-secret" }))]);
     const saved = core.readHistory(storage);
     equal(saved.length, core.HISTORY_LIMIT, "history count limit");
@@ -161,6 +215,39 @@ async function runCoreTests() {
     equal(core.placeSectionMarkersOnNewLines("■集合\n■装備"), "■集合\n■装備", "already-started headings");
   });
 
+  await test("mountain and trailhead candidates are explicit safe choices", () => {
+    const mountains = core.parseMountainCandidates({
+      mountains: [
+        { name: "金峰山", prefecture: "山梨県", region: "甲信", elevation: "2,599m", distinguishingInfo: "第1候補" },
+        { name: "金峰山", prefecture: "長野県", region: "甲信", elevation: "別標高", distinguishingInfo: "<img src=x onerror=alert(1)>" },
+      ],
+    });
+    equal(mountains.length, 2, "same-name mountain candidates");
+    equal(mountains[0].id === mountains[1].id, false, "mountain candidate identifiers");
+    const mountainSelect = document.createElement("select");
+    mountainSelect.append(new Option(mountains[1].distinguishingInfo, mountains[1].id));
+    equal(mountainSelect.querySelector("img"), null, "candidate injected executable markup");
+    equal(mountainSelect.options[0].textContent, "<img src=x onerror=alert(1)>", "candidate text content");
+    const trailheads = core.parseTrailheadCandidates({
+      trailheads: [{ name: "登山口", location: "候補地点", parkingInfo: "不明", distinguishingInfo: "識別情報" }],
+    }, mountains[0]);
+    equal(trailheads[0].id, "trailhead-1", "trailhead candidate identifier");
+    equal(core.normalizeMountainSelection({ name: "曖昧な山名" }), null, "unconfirmed mountain accepted");
+    equal(core.normalizeTrailheadSelection({ name: "未選択登山口" }), null, "unconfirmed trailhead accepted");
+  });
+
+  await test("optional references are validated and appended without fetching pages", () => {
+    equal(core.validatePlanReferences({ yamapJournalUrl: "", courseUrl: "" }), null, "optional URL fields");
+    equal(core.validatePlanReferences({ yamapJournalUrl: "http://yamap.com/activities/1", courseUrl: "" }).field, "yamapJournalUrl", "insecure YAMAP URL");
+    equal(core.validatePlanReferences({ yamapJournalUrl: "https://yamap.com.attacker.test/x", courseUrl: "" }).field, "yamapJournalUrl", "spoofed YAMAP host");
+    const text = core.appendReferenceLinks("Generated text", {
+      yamapJournalUrl: "https://yamap.com/activities/123",
+      courseUrl: "https://example.test/course/456",
+    });
+    assert(text.includes("参考YAMAP活動日記: https://yamap.com/activities/123"), "YAMAP URL was not appended");
+    assert(text.includes("参考モデルコース: https://example.test/course/456"), "course URL was not appended");
+  });
+
   await test("copy handler helper forwards editable text and rejects unavailable clipboard", async () => {
     let copied = "";
     await core.copyText("edited plan", { writeText: async (value) => { copied = value; } });
@@ -203,6 +290,11 @@ async function runStaticSecurityTests() {
     for (const id of ["station", "mountain", "hike-date"]) {
       assert(doc.querySelector(`#${id}[required]`), `required input ${id} is missing`);
     }
+    for (const id of ["mountain-candidate", "trailhead-candidate", "yamap-journal-url", "course-url"]) {
+      assert(doc.getElementById(id), `${id} control is missing`);
+    }
+    equal(doc.getElementById("yamap-journal-url").required, false, "YAMAP URL should be optional");
+    equal(doc.getElementById("course-url").required, false, "course URL should be optional");
     for (const element of localRefs) {
       const attr = element.tagName === "LINK" ? "href" : "src";
       const url = new URL(element.getAttribute(attr), appUrl);
@@ -218,7 +310,7 @@ async function runStaticSecurityTests() {
     equal(manifest.display, "standalone", "PWA display mode");
     assert(manifest.icons.some((icon) => icon.src.endsWith(".png")), "iOS PNG icon missing from manifest");
     assert(swSource.includes("CACHE_NAME") && swSource.includes("event.respondWith"), "offline service worker missing");
-    equal(swSource.match(/const CACHE_NAME = "([^"]+)"/)?.[1], "yamaplan-static-v7", "service worker cache version");
+    equal(swSource.match(/const CACHE_NAME = "([^"]+)"/)?.[1], "yamaplan-static-v9", "service worker cache version");
     const appDocument = new DOMParser().parseFromString(html, "text/html");
     assert(appDocument.querySelector("#model-candidate"), "independent model candidate selector is missing");
     assert(!appDocument.querySelector("input[list='model-candidates']"), "filtering model datalist is still present");
@@ -232,7 +324,7 @@ async function runApplicationTests() {
   const oldHistory = localStorage.getItem(core.HISTORY_KEY);
   let frame;
   try {
-    for (const version of ["v5", "v6"]) {
+    for (const version of ["v7", "v8"]) {
       const staleCache = await caches.open(`yamaplan-static-${version}`);
       await staleCache.put(
         new URL("../index.html", location.href).toString(),
@@ -356,6 +448,16 @@ async function runApplicationTests() {
       };
       doc.getElementById("model").value = "gemini-2.5-flash-lite";
       doc.getElementById("model").dispatchEvent(new win.Event("input", { bubbles: true }));
+      await selectMockPlace(doc, win, "テスト山");
+      win.fetch = async () => {
+        requestCount += 1;
+        return {
+          ok: false,
+          status: 404,
+          headers: { get: () => { responseHeaderReads += 1; return "header-secret-must-not-be-read"; } },
+          json: async () => errorPayload,
+        };
+      };
       doc.getElementById("generate-button").click();
       await waitFor(() => doc.getElementById("model-recommendation").textContent.includes("gemini-3.5-flash-lite"), "successor model recommendation");
       const message = doc.getElementById("app-status").textContent + doc.getElementById("model-recommendation").textContent;
@@ -423,6 +525,12 @@ async function runApplicationTests() {
         await waitFor(() => candidateModelIds(doc).length > 0, "replacement-key model list");
       doc.getElementById("model").value = "gemini-2.5-flash-lite";
         doc.getElementById("model").dispatchEvent(new win.Event("input", { bubbles: true }));
+      await selectMockPlace(doc, win, "テスト山");
+      win.fetch = async () => ({
+        ok: false,
+        status: 404,
+        json: async () => ({ error: { message: "Please update your code to use models/gemini-3.5-flash-lite." } }),
+      });
       doc.getElementById("generate-button").click();
       await waitFor(() => doc.getElementById("model-recommendation").textContent.includes("gemini-3.5-flash-lite"), "unlisted successor explanation");
       assert(doc.getElementById("model-recommendation").textContent.includes("候補一覧にない"), "unlisted successor was not distinguished");
@@ -430,8 +538,112 @@ async function runApplicationTests() {
       assert(!doc.getElementById("model-recommendation").textContent.includes("test-other-key"), "API key leaked into recommendation");
     });
 
+    await test("ambiguous mountain and trailhead require explicit Gemini candidate choices", async () => {
+      doc.getElementById("api-key").value = "test-secret";
+      doc.getElementById("api-key").dispatchEvent(new win.Event("input", { bubbles: true }));
+      doc.getElementById("model").value = "gemini-3.5-flash-lite";
+      doc.getElementById("model").dispatchEvent(new win.Event("change", { bubbles: true }));
+      doc.getElementById("mountain").value = "金峰山";
+      doc.getElementById("mountain").dispatchEvent(new win.Event("input", { bubbles: true }));
+      const requestBodies = [];
+      win.fetch = async (url, init) => {
+        requestBodies.push({ url: new URL(url), init });
+        const prompt = JSON.parse(init.body).contents[0].parts[0].text;
+        const payload = prompt.includes("選択された山")
+          ? {
+            trailheads: [
+              { name: "登山口A", location: "地域A", parkingInfo: "未確認", distinguishingInfo: "候補A" },
+              { name: "登山口B", location: "地域B", parkingInfo: "未確認", distinguishingInfo: "候補B" },
+            ],
+          }
+          : {
+            mountains: [
+              { name: "金峰山", prefecture: "山梨県", region: "甲信", elevation: "候補標高A", distinguishingInfo: "地域Aの候補" },
+              { name: "金峰山", prefecture: "長野県", region: "甲信", elevation: "候補標高B", distinguishingInfo: "<img src=x onerror=alert(1)>" },
+              { name: "金峰山", prefecture: "機密県", region: "機密地域", elevation: "機密標高", distinguishingInfo: "test-secret" },
+            ],
+          };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] }),
+        };
+      };
+
+      doc.getElementById("generate-button").click();
+      assert(doc.getElementById("app-status").textContent.includes("同名の山候補"), "generation was not blocked without a confirmed mountain");
+      equal(requestBodies.length, 0, "generation requested before choices");
+
+      doc.getElementById("find-mountain-candidates").click();
+      await waitFor(() => candidateIds(doc, "#mountain-candidate").length === 2, "same-name mountain candidates");
+      const mountainSelect = doc.getElementById("mountain-candidate");
+      assert(mountainSelect.options[1].textContent.includes("山梨県"), "mountain prefecture missing");
+      assert(mountainSelect.options[2].textContent.includes("長野県"), "same-name mountain not distinguished by location");
+      assert(!mountainSelect.querySelector("img"), "mountain candidate created executable markup");
+      equal(mountainSelect.options[2].textContent.includes("<img"), true, "untrusted candidate text was not rendered as plain text");
+      assert(!mountainSelect.textContent.includes("test-secret"), "mountain candidate leaked the API key");
+      mountainSelect.value = "mountain-2";
+      mountainSelect.dispatchEvent(new win.Event("change", { bubbles: true }));
+      assert(!doc.getElementById("find-trailhead-candidates").disabled, "trailhead lookup did not enable after mountain selection");
+      doc.getElementById("generate-button").click();
+      assert(doc.getElementById("app-status").textContent.includes("登山口候補"), "generation was not blocked without a confirmed trailhead");
+      equal(requestBodies.length, 1, "generation requested before a trailhead was selected");
+
+      doc.getElementById("find-trailhead-candidates").click();
+      await waitFor(() => candidateIds(doc, "#trailhead-candidate").length === 2, "trailhead candidates");
+      doc.getElementById("trailhead-candidate").value = "trailhead-2";
+      doc.getElementById("trailhead-candidate").dispatchEvent(new win.Event("change", { bubbles: true }));
+      equal(requestBodies.length, 2, "Gemini candidate request count");
+      for (const request of requestBodies) {
+        equal(request.url.hostname, "generativelanguage.googleapis.com", "candidate request host");
+        equal(request.init.headers["x-goog-api-key"], "test-secret", "candidate request API key header");
+        assert(!request.init.body.includes("test-secret"), "candidate prompt contains API key");
+        assert(!request.url.href.includes("test-secret"), "candidate URL contains API key");
+      }
+
+      doc.getElementById("yamap-journal-url").value = "http://yamap.com/activities/12345";
+      doc.getElementById("generate-button").click();
+      assert(doc.getElementById("app-status").textContent.includes("HTTPS"), "insecure reference URL was not rejected");
+      equal(requestBodies.length, 2, "generation request sent with invalid reference URL");
+      doc.getElementById("yamap-journal-url").value = "https://yamap.com/activities/12345";
+      doc.getElementById("course-url").value = "https://example.test/course?token=test-secret";
+      doc.getElementById("generate-button").click();
+      assert(doc.getElementById("app-status").textContent.includes("APIキー"), "API-key-bearing reference URL was not rejected");
+      equal(requestBodies.length, 2, "generation request sent with secret-bearing reference URL");
+      doc.getElementById("course-url").value = "https://example.test/course/567";
+
+      doc.getElementById("mountain").value = "金峰山（入力変更）";
+      doc.getElementById("mountain").dispatchEvent(new win.Event("input", { bubbles: true }));
+      equal(doc.getElementById("mountain-candidate").disabled, true, "mountain input change kept stale selection");
+      equal(doc.getElementById("trailhead-candidate").disabled, true, "mountain input change kept stale trailhead");
+    });
+
     await test("generation redacts keys, adds suffix, stores safe history, and copies edited text", async () => {
       const requests = [];
+      doc.getElementById("mountain").value = "金峰山";
+      doc.getElementById("mountain").dispatchEvent(new win.Event("change", { bubbles: true }));
+      const candidateResponse = (payload) => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] }),
+      });
+      win.fetch = async (url, init) => {
+        requests.push({ url: String(url), headers: init.headers, body: init.body });
+        const prompt = JSON.parse(init.body).contents[0].parts[0].text;
+        return prompt.includes("選択された山")
+          ? candidateResponse({ trailheads: [{ name: "登山口B", location: "地域B", parkingInfo: "未確認", distinguishingInfo: "候補" }] })
+          : candidateResponse({ mountains: [{ name: "金峰山", prefecture: "長野県", region: "甲信", elevation: "不明", distinguishingInfo: "候補" }] });
+      };
+      doc.getElementById("find-mountain-candidates").click();
+      await waitFor(() => candidateIds(doc, "#mountain-candidate").length === 1, "mountain candidate before generation");
+      doc.getElementById("mountain-candidate").value = "mountain-1";
+      doc.getElementById("mountain-candidate").dispatchEvent(new win.Event("change", { bubbles: true }));
+      doc.getElementById("find-trailhead-candidates").click();
+      await waitFor(() => candidateIds(doc, "#trailhead-candidate").length === 1, "trailhead candidate before generation");
+      doc.getElementById("trailhead-candidate").value = "trailhead-1";
+      doc.getElementById("trailhead-candidate").dispatchEvent(new win.Event("change", { bubbles: true }));
+
+      requests.length = 0;
       win.fetch = async (url, init) => {
         fetchCalls += 1;
         requests.push({ url: String(url), headers: init.headers, body: init.body });
@@ -457,6 +669,12 @@ async function runApplicationTests() {
       equal(requests[0].headers["x-goog-api-key"], "test-secret", "API key request header");
       assert(!requests[0].url.includes("test-secret"), "API key leaked into request URL");
       assert(!requests[0].body.includes("test-secret"), "API key leaked into request body/prompt");
+      const generationPrompt = JSON.parse(requests[0].body).contents[0].parts[0].text;
+      assert(generationPrompt.includes("長野県"), "selected mountain location missing from article context");
+      assert(generationPrompt.includes("登山口B"), "selected trailhead missing from article context");
+      assert(generationPrompt.includes("ページを取得・閲覧"), "prompt did not disclaim reference URL retrieval");
+      assert(generationPrompt.includes("https://yamap.com/activities/12345"), "YAMAP reference missing from model context");
+      assert(generationPrompt.includes("https://example.test/course/567"), "course reference missing from model context");
       for (const field of ["yamap-text", "line-text", "yamarii-text"]) {
         const text = doc.getElementById(field).value;
         assert(text.endsWith(core.VERIFICATION_NOTE), `${field} is missing the required suffix`);
@@ -464,19 +682,46 @@ async function runApplicationTests() {
       }
       const yamapText = doc.getElementById("yamap-text").value;
       assert(yamapText.includes("YAMAP\n■集合\n■装備"), "YAMAP inline or existing section marker was not placed on a new line");
+      assert(yamapText.includes("参考YAMAP活動日記: https://yamap.com/activities/12345"), "YAMAP article is missing the reference URL");
       assert(!yamapText.includes("\n\n■"), "YAMAP formatting added a duplicate blank line");
       equal(yamapText.split("\n").filter((line) => line.startsWith("■")).length, 2, "YAMAP marker line count");
       const lineText = doc.getElementById("line-text").value;
       assert(lineText.includes("LINE\n■集合\n■装備"), "LINE inline or existing section marker was not placed on a new line");
+      assert(lineText.includes("参考モデルコース: https://example.test/course/567"), "LINE article is missing the course URL");
       assert(!lineText.includes("\n\n■"), "LINE formatting added a duplicate blank line");
       equal(lineText.split("\n").filter((line) => line.startsWith("■")).length, 2, "LINE marker line count");
       const yamariiText = doc.getElementById("yamarii-text").value;
       assert(yamariiText.includes("YAMARII■plan"), "YAMARII text was modified by YAMAP/LINE formatting");
+      assert(yamariiText.includes("参考YAMAP活動日記: https://yamap.com/activities/12345"), "YAMARII article is missing the reference URL");
+      assert(yamariiText.includes("参考モデルコース: https://example.test/course/567"), "YAMARII article is missing the course URL");
       const saved = win.localStorage.getItem(core.HISTORY_KEY);
       assert(saved && !saved.includes("test-secret") && !saved.includes('"apiKey"'), "history contains API key data");
+      const savedEntry = JSON.parse(saved)[0];
+      equal(savedEntry.inputs.selectedMountain.prefecture, "長野県", "history selected mountain");
+      equal(savedEntry.inputs.selectedTrailhead.name, "登山口B", "history selected trailhead");
+      equal(savedEntry.inputs.yamapJournalUrl, "https://yamap.com/activities/12345", "history YAMAP URL");
+      equal(savedEntry.inputs.courseUrl, "https://example.test/course/567", "history course URL");
       equal(JSON.parse(win.localStorage.getItem(core.SETTINGS_KEY)).apiKey, "test-secret", "API key local setting persistence");
       equal(doc.getElementById("history-count").textContent, "1", "history list count");
       equal(new URL(doc.getElementById("route-link").href).hostname, "www.google.com", "route link host");
+      const routeDestination = new URL(doc.getElementById("route-link").href).searchParams.get("destination");
+      assert(routeDestination.includes("登山口B") && routeDestination.includes("長野県"), "map route omitted selected location");
+      const parkingQuery = new URL(doc.getElementById("parking-link").href).searchParams.get("query");
+      assert(parkingQuery.includes("登山口B") && parkingQuery.includes("長野県"), "parking search omitted selected location");
+      doc.querySelector(".history-load").click();
+      equal(doc.getElementById("mountain-candidate").value, "mountain-1", "history mountain choice restore");
+      equal(doc.getElementById("trailhead-candidate").value, "trailhead-1", "history trailhead choice restore");
+      equal(doc.getElementById("yamap-journal-url").value, "https://yamap.com/activities/12345", "history YAMAP URL restore");
+      equal(doc.getElementById("course-url").value, "https://example.test/course/567", "history course URL restore");
+      const validHistory = JSON.parse(saved);
+      const mismatchedHistory = JSON.parse(saved);
+      mismatchedHistory[0].inputs.selectedTrailhead.mountainKey = "different-mountain";
+      win.localStorage.setItem(core.HISTORY_KEY, JSON.stringify(mismatchedHistory));
+      doc.querySelector(".history-load").click();
+      equal(doc.getElementById("trailhead-candidate").disabled, true, "history restored a trailhead linked to a different mountain");
+      win.localStorage.setItem(core.HISTORY_KEY, JSON.stringify(validHistory));
+      doc.querySelector(".history-load").click();
+      equal(doc.getElementById("trailhead-candidate").value, "trailhead-1", "valid history was not restored after mismatch test");
 
       let copied = "";
       Object.defineProperty(win.navigator, "clipboard", { configurable: true, value: { writeText: async (text) => { copied = text; } } });
@@ -516,16 +761,31 @@ async function runApplicationTests() {
       equal(JSON.parse(win.localStorage.getItem(core.SETTINGS_KEY)).apiKey, "test-secret", "settings preserved after deleting history");
     });
 
+    await test("model and API-key changes clear stale mountain and trailhead choices", async () => {
+      await selectMockPlace(doc, win, "変更テスト山");
+      doc.getElementById("model").value = "gemma-4-26b-a4b-it";
+      doc.getElementById("model").dispatchEvent(new win.Event("input", { bubbles: true }));
+      equal(doc.getElementById("mountain-candidate").disabled, true, "model change retained mountain candidates");
+      equal(doc.getElementById("trailhead-candidate").disabled, true, "model change retained trailhead candidates");
+      await selectMockPlace(doc, win, "変更テスト山");
+      doc.getElementById("api-key").value = "changed-test-key";
+      doc.getElementById("api-key").dispatchEvent(new win.Event("input", { bubbles: true }));
+      equal(doc.getElementById("mountain-candidate").disabled, true, "API-key change retained mountain candidates");
+      equal(doc.getElementById("trailhead-candidate").disabled, true, "API-key change retained trailhead candidates");
+      equal(candidateIds(doc, "#mountain-candidate").length, 0, "API-key change retained selected mountain");
+      equal(candidateIds(doc, "#trailhead-candidate").length, 0, "API-key change retained selected trailhead");
+    });
+
     await test("PWA service worker registers on a secure local origin", async () => {
       assert("serviceWorker" in win.navigator, "Service Worker API unavailable");
       await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
-      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v7"), "updated offline app shell cache");
+      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v9"), "updated offline app shell cache");
       await waitFor(async () => {
         const keys = await caches.keys();
-        return !keys.includes("yamaplan-static-v5") && !keys.includes("yamaplan-static-v6");
-      }, "stale v5 and v6 cache cleanup");
-      await waitFor(() => Boolean(win.navigator.serviceWorker.controller), "v7 service worker controls the app");
-      const cache = await caches.open("yamaplan-static-v7");
+        return !keys.includes("yamaplan-static-v7") && !keys.includes("yamaplan-static-v8");
+      }, "stale v7 and v8 cache cleanup");
+      await waitFor(() => Boolean(win.navigator.serviceWorker.controller), "v9 service worker controls the app");
+      const cache = await caches.open("yamaplan-static-v9");
       const assets = ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
       await waitFor(async () => {
         const cached = await Promise.all(assets.map((asset) => cache.match(new URL(asset, win.location.href))));
@@ -536,8 +796,10 @@ async function runApplicationTests() {
       }
       const cachedIndex = await cache.match(new URL("./index.html", win.location.href));
       const cachedHtml = await cachedIndex.text();
-      assert(cachedHtml.includes('id="model-candidate"'), "v7 cached app shell does not contain the model selector");
-      assert(!cachedHtml.includes('list="model-candidates"'), "v7 cached app shell contains the old filtering datalist");
+      assert(cachedHtml.includes('id="model-candidate"'), "v9 cached app shell does not contain the model selector");
+      assert(cachedHtml.includes('id="mountain-candidate"'), "v9 cached app shell does not contain mountain selection");
+      assert(cachedHtml.includes('id="trailhead-candidate"'), "v9 cached app shell does not contain trailhead selection");
+      assert(!cachedHtml.includes('list="model-candidates"'), "v9 cached app shell contains the old filtering datalist");
       assert(doc.getElementById("model-candidate"), "controlled app DOM does not contain the new model selector");
     });
   } finally {
