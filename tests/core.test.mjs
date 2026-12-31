@@ -9,6 +9,7 @@ import {
   buildMapUrls,
   copyText,
   createHistoryEntry,
+  extractSuggestedModelId,
   fetchAvailableModels,
   getGeminiApiError,
   normalizeModelName,
@@ -151,6 +152,19 @@ test("model 404 guidance directs users to a fresh per-key model list without ech
   assert.match(message, /利用可能なモデルを取得/);
   assert.match(message, /models\//);
   assert.doesNotMatch(message, /secret-key|AIza/);
+});
+
+test("legacy-model 404 extracts only a well-formed successor ID from the API message", () => {
+  const payload = {
+    error: {
+      message: "This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite. Sensitive detail must not be shown.",
+    },
+  };
+  assert.equal(extractSuggestedModelId(payload), "gemini-3.5-flash-lite");
+  assert.equal(extractSuggestedModelId({ error: { message: "Please update your code to use models/gemini/unsafe" } }), "");
+  assert.equal(extractSuggestedModelId({ error: { message: "Please update your code to use models/test-secret." } }, "test-secret"), "");
+  assert.equal(extractSuggestedModelId({ error: { message: "test-secret" } }), "");
+  assert.equal(extractSuggestedModelId(null), "");
 });
 
 test("copy helper forwards the exact editable article to the clipboard", async () => {

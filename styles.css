@@ -90,6 +90,9 @@ h2 { font-size: 20px; letter-spacing: -.035em; margin: 0; }
 .model-input-group input { min-width: 0; flex: 1; }
 .button-model { flex: 0 0 auto; padding: 0 10px; border: 1px solid #d9e6dc; border-radius: 8px; background: #f6faf6; color: var(--green); font-size: 10px; }
 .button-model:hover:not(:disabled) { background: var(--green-soft); }
+.model-recommendation { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: -7px 0 18px; padding: 12px 14px; border: 1px solid #e8d6a8; border-radius: 9px; color: #725d2c; background: var(--amber-bg); font-size: 12px; line-height: 1.6; }
+.model-recommendation[hidden] { display: none; }
+.model-recommendation p { margin: 0; }
 .security-note { margin-top: 14px; border-radius: 8px; padding: 12px 13px; background: #f6f7f1; color: #626951; font-size: 11px; line-height: 1.7; }
 .security-note strong { color: #525c41; }
 .security-note p { margin: 4px 0 0; }

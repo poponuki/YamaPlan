@@ -7,6 +7,7 @@ import {
   buildMapUrls,
   copyText,
   createHistoryEntry,
+  extractSuggestedModelId,
   fetchAvailableModels,
   getGeminiApiError,
   normalizeModelName,
@@ -30,6 +31,7 @@ const historyCount = $("history-count");
 const clearHistoryButton = $("clear-history");
 const generateButton = $("generate-button");
 const results = $("results");
+const modelRecommendation = $("model-recommendation");
 const articleFields = {
   yamap: $("yamap-text"),
   line: $("line-text"),
@@ -45,10 +47,34 @@ const inputFields = {
   model: $("model"),
   apiKey: $("api-key"),
 };
-
 function showStatus(message, kind = "") {
   status.textContent = message;
   status.className = `status${kind ? ` is-${kind}` : ""}`;
+  modelRecommendation.replaceChildren();
+  modelRecommendation.hidden = true;
+}
+
+function showSuggestedModel(modelId) {
+  modelRecommendation.replaceChildren();
+  const isCurrentCandidate = [...$("model-candidates").options].some((option) => option.value === modelId);
+  const message = document.createElement("p");
+  message.textContent = isCurrentCandidate
+    ? `Gemini APIが後継モデル「${modelId}」を案内しました。選択後、設定を確認して再生成してください。`
+    : `Gemini APIが後継モデル「${modelId}」を案内しました。現在の候補一覧にないため、同じAPIキーで候補を再取得してください。`;
+  modelRecommendation.append(message);
+  if (isCurrentCandidate) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button-model";
+    button.textContent = `後継モデル「${modelId}」を選択`;
+    button.addEventListener("click", () => {
+      inputFields.model.value = modelId;
+      persistSettings();
+      showStatus(`後継モデル「${modelId}」を選択しました。内容を確認して、もう一度生成してください。`);
+    });
+    modelRecommendation.append(button);
+  }
+  modelRecommendation.hidden = false;
 }
 
 function showHistoryError(message = "") {
@@ -200,7 +226,18 @@ async function generateArticles(settings, inputs) {
   } catch {
     throw new Error("Gemini APIに接続できません。ネットワークや通信制限を確認してください。");
   }
-  if (!response.ok) throw new Error(getGeminiApiError(response.status));
+  if (!response.ok) {
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    const error = new Error(getGeminiApiError(response.status));
+    error.statusCode = response.status;
+    error.suggestedModelId = extractSuggestedModelId(payload, settings.apiKey);
+    throw error;
+  }
   let result;
   try {
     result = await response.json();
@@ -237,6 +274,7 @@ async function loadModels() {
 
   button.disabled = true;
   button.textContent = "取得中…";
+  $("model-candidates").replaceChildren();
   try {
     const models = await fetchAvailableModels(apiKey);
     const candidates = $("model-candidates");
@@ -325,6 +363,12 @@ async function onSubmit(event) {
     $("results-heading").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) {
     showStatus(error.message || "Gemini APIの呼び出しに失敗しました。ネットワークと設定を確認してください。", "error");
+    if (error.statusCode === 404 && error.suggestedModelId) {
+      for (const option of $("model-candidates").options) {
+        if (option.value === settings.model) option.remove();
+      }
+      showSuggestedModel(error.suggestedModelId);
+    }
   } finally {
     generateButton.disabled = false;
     generateButton.textContent = "✦ 計画文をまとめて生成";
@@ -388,6 +432,13 @@ function initialize() {
     field.addEventListener("change", persistSettings);
     if (field.type === "text" || field.type === "password") field.addEventListener("blur", persistSettings);
   }
+  const clearModelCandidates = () => {
+    $("model-candidates").replaceChildren();
+    modelRecommendation.replaceChildren();
+    modelRecommendation.hidden = true;
+  };
+  inputFields.apiKey.addEventListener("input", clearModelCandidates);
+  inputFields.apiKey.addEventListener("change", clearModelCandidates);
   $("plan-form").addEventListener("submit", onSubmit);
   $("load-models").addEventListener("click", loadModels);
   historyList.addEventListener("click", onHistoryClick);

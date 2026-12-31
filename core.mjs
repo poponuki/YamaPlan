@@ -121,6 +121,15 @@ export function normalizeModelName(value) {
   return model.startsWith("models/") ? model.slice("models/".length) : model;
 }
 
+export function extractSuggestedModelId(payload, secret = "") {
+  const message = payload?.error?.message;
+  if (typeof message !== "string") return "";
+  const match = message.match(/please\s+update\s+your\s+code\s+to\s+use\s+models\/([A-Za-z0-9._-]*[A-Za-z0-9_-])(?=[\s.,;:!?'"<>)]|$)/i);
+  const modelId = match?.[1] ?? "";
+  if (secret && modelId.includes(secret)) return "";
+  return /^[A-Za-z0-9._-]+$/.test(modelId) ? modelId : "";
+}
+
 export function getGeminiApiError(statusCode, operation = "generate") {
   if (statusCode === 400) return "Gemini APIがリクエストを拒否しました (HTTP 400)。モデルの機能と入力内容を確認してください。";
   if (statusCode === 401) return "Gemini APIの認証に失敗しました (HTTP 401)。APIキーが有効か、作成直後なら有効化を待って再試行してください。";

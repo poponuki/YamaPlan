@@ -278,7 +278,7 @@ async function runApplicationTests() {
           ok: true,
           json: async () => ({
             models: [
-              { name: "models/gemini-3.8-flash", baseModelId: "gemini-3.8-flash", displayName: "Gemini Flash", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-3.5-flash-lite", baseModelId: "gemini-3.5-flash-lite", displayName: "Gemini Flash Lite", supportedGenerationMethods: ["generateContent"] },
               { name: "models/embedding-001", baseModelId: "embedding-001", displayName: "Embedding", supportedGenerationMethods: ["embedContent"] },
             ],
           }),
@@ -294,22 +294,67 @@ async function runApplicationTests() {
       equal(requests[0].url.searchParams.has("key"), false, "model API key URL parameter");
       equal(requests[0].init.headers["x-goog-api-key"], "test-secret", "model API key header");
       equal([...doc.querySelectorAll("#model-candidates option")].length, 1, "only generateContent model offered");
-      equal(doc.querySelector("#model-candidates option").value, "gemini-3.8-flash", "canonical base model ID");
+      equal(doc.querySelector("#model-candidates option").value, "gemini-3.5-flash-lite", "canonical successor model ID");
       assert(doc.getElementById("app-status").textContent.includes("一覧に"), "unavailable legacy model was not flagged");
-      doc.getElementById("model").value = "models/gemini-3.8-flash";
+      doc.getElementById("model").value = "models/gemini-3.5-flash-lite";
       doc.getElementById("model").dispatchEvent(new win.Event("change", { bubbles: true }));
-      equal(doc.getElementById("model").value, "gemini-3.8-flash", "resource name normalized to model ID");
+      equal(doc.getElementById("model").value, "gemini-3.5-flash-lite", "resource name normalized to model ID");
     });
 
-    await test("legacy-model HTTP 404 reproduces the failure and guides a live-list refresh", async () => {
-      win.fetch = async () => ({ ok: false, status: 404 });
-      doc.getElementById("model").value = "gemini-2.5-flash";
+    await test("legacy-model 404 safely offers a listed successor and removes the failed candidate", async () => {
+      const errorPayload = {
+        error: {
+          message: "This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite. test-secret must not be displayed.",
+        },
+      };
+      let requestCount = 0;
+      let responseHeaderReads = 0;
+      win.fetch = async () => {
+        requestCount += 1;
+        return {
+          ok: false,
+          status: 404,
+          headers: { get: () => { responseHeaderReads += 1; return "header-secret-must-not-be-read"; } },
+          json: async () => errorPayload,
+        };
+      };
+      doc.getElementById("model").value = "gemini-2.5-flash-lite";
       doc.getElementById("generate-button").click();
-      await waitFor(() => doc.getElementById("app-status").textContent.includes("HTTP 404"), "model not found error");
-      const message = doc.getElementById("app-status").textContent;
-      assert(message.includes("利用可能なモデルを取得"), "404 did not direct user to dynamic model list");
-      assert(message.includes("models/"), "404 did not explain bare model ID format");
-      assert(!message.includes("test-secret"), "404 message leaked API key");
+      await waitFor(() => doc.getElementById("model-recommendation").textContent.includes("gemini-3.5-flash-lite"), "successor model recommendation");
+      const message = doc.getElementById("app-status").textContent + doc.getElementById("model-recommendation").textContent;
+      assert(message.includes("gemini-3.5-flash-lite"), "successor model was not surfaced");
+      assert(!message.includes("test-secret"), "404 response body leaked a secret");
+      assert(!message.includes("header-secret"), "response header was exposed");
+      equal(responseHeaderReads, 0, "response headers were accessed");
+      assert(!message.includes("Sensitive detail"), "raw API error message was displayed");
+      equal([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-2.5-flash-lite"), false, "failed legacy candidate remained selectable");
+      assert([...doc.querySelectorAll("#model-candidates option")].some((option) => option.value === "gemini-3.5-flash-lite"), "listed successor candidate was lost");
+      const selectButton = doc.querySelector("#model-recommendation button");
+      assert(selectButton, "listed successor did not get an explicit select action");
+      selectButton.click();
+      equal(doc.getElementById("model").value, "gemini-3.5-flash-lite", "successor model selection");
+      equal(requestCount, 1, "selecting successor unexpectedly generated another request");
+      equal(JSON.parse(win.localStorage.getItem(core.SETTINGS_KEY)).model, "gemini-3.5-flash-lite", "successor selection persistence");
+    });
+
+    await test("successor not in current candidates is identified without offering an unsafe action", async () => {
+      doc.getElementById("api-key").value = "test-other-key";
+      doc.getElementById("api-key").dispatchEvent(new win.Event("input", { bubbles: true }));
+      win.fetch = async (url) => new URL(url).pathname.endsWith("/models")
+        ? { ok: true, json: async () => ({ models: [{ name: "models/gemini-other", supportedGenerationMethods: ["generateContent"] }] }) }
+        : {
+          ok: false,
+          status: 404,
+          json: async () => ({ error: { message: "Please update your code to use models/gemini-3.5-flash-lite." } }),
+        };
+      doc.getElementById("load-models").click();
+      await waitFor(() => doc.querySelector("#model-candidates option"), "replacement-key model list");
+      doc.getElementById("model").value = "gemini-2.5-flash-lite";
+      doc.getElementById("generate-button").click();
+      await waitFor(() => doc.getElementById("model-recommendation").textContent.includes("gemini-3.5-flash-lite"), "unlisted successor explanation");
+      assert(doc.getElementById("model-recommendation").textContent.includes("候補一覧にない"), "unlisted successor was not distinguished");
+      equal(doc.querySelector("#model-recommendation button"), null, "unlisted successor was offered without candidate verification");
+      assert(!doc.getElementById("model-recommendation").textContent.includes("test-other-key"), "API key leaked into recommendation");
     });
 
     await test("generation redacts keys, adds suffix, stores safe history, and copies edited text", async () => {
@@ -329,13 +374,13 @@ async function runApplicationTests() {
           }),
         };
       };
-      doc.getElementById("model").value = "models/gemini-3.8-flash";
+      doc.getElementById("model").value = "models/gemini-3.5-flash-lite";
       doc.getElementById("api-key").value = "test-secret";
       doc.getElementById("generate-button").click();
       await waitFor(() => doc.getElementById("app-status").textContent.includes("履歴に保存"), "successful generation");
       equal(fetchCalls, 1, "Gemini request count");
       equal(new URL(requests[0].url).searchParams.has("key"), false, "API key URL parameter");
-      equal(new URL(requests[0].url).pathname, "/v1beta/models/gemini-3.8-flash:generateContent", "model endpoint uses bare canonical model ID");
+      equal(new URL(requests[0].url).pathname, "/v1beta/models/gemini-3.5-flash-lite:generateContent", "model endpoint uses bare canonical model ID");
       equal(requests[0].headers["x-goog-api-key"], "test-secret", "API key request header");
       assert(!requests[0].url.includes("test-secret"), "API key leaked into request URL");
       assert(!requests[0].body.includes("test-secret"), "API key leaked into request body/prompt");
@@ -391,8 +436,8 @@ async function runApplicationTests() {
     await test("PWA service worker registers on a secure local origin", async () => {
       assert("serviceWorker" in win.navigator, "Service Worker API unavailable");
       await waitFor(async () => (await win.navigator.serviceWorker.getRegistrations()).length > 0, "service worker registration");
-      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v2"), "offline app shell cache");
-      const cache = await caches.open("yamaplan-static-v2");
+      await waitFor(async () => (await caches.keys()).includes("yamaplan-static-v3"), "offline app shell cache");
+      const cache = await caches.open("yamaplan-static-v3");
       const assets = ["./", "./index.html", "./styles.css", "./app.mjs", "./core.mjs", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
       await waitFor(async () => {
         const cached = await Promise.all(assets.map((asset) => cache.match(new URL(asset, win.location.href))));
